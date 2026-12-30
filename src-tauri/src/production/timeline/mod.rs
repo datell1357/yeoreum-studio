@@ -1,6 +1,7 @@
 //! STEP 06. No caller supplies a path to an output, decoder, or script.
 use super::*;
 mod audio;
+mod changes;
 mod editions;
 mod evidence;
 mod exchange;
@@ -9,6 +10,7 @@ mod plan;
 mod player;
 mod relink;
 mod render;
+mod scan;
 mod voice;
 use plan::Plan;
 pub(super) use plan::{check_edit, validate_body};
@@ -57,6 +59,16 @@ pub enum Request {
         end: u32,
     },
     Latest,
+    ChangeCandidates {
+        rev: i64,
+    },
+    CompareOutputs(changes::RequestPair),
+    CompareFrame {
+        rev: i64,
+        current: changes::Record,
+        prior: changes::Record,
+        index: u32,
+    },
     Editions {
         rev: i64,
     },
@@ -463,6 +475,21 @@ impl Backend {
                 }
                 Ok(Value::Null)
             }
+            ChangeCandidates { rev } => {
+                self.production_scope(p, project, |db, w| changes::candidates(db, w, project, rev))
+            }
+            CompareOutputs(pair) => pair.run(self, app, owner, profile, project, None),
+            CompareFrame {
+                rev,
+                current,
+                prior,
+                index,
+            } => changes::RequestPair {
+                rev,
+                current,
+                prior,
+            }
+            .run(self, app, owner, profile, project, Some(index)),
             Editions { rev } => {
                 self.production_scope(p, project, |db, w| editions::list(db, w, project, rev))
             }
@@ -671,6 +698,10 @@ impl Backend {
                 "overlayCount":plan.edit.overlays.len(), "independentCues":plan.edit.cues.as_ref().map(Vec::len),
                 "takes":plan.edit.clips.iter().map(|c|json!([c.take,c.start,c.end])).collect::<Vec<_>>()
             });
+            if action == Product::Final {
+                // The stamp covers the exact stored JSON, including explicit defaults.
+                event_info["timeline"] = storage::doc(&tx,project,DOC)?["value"]["timeline"].take();
+            }
             let summary = if let Some(source) = &original {
                 if digest != source.hash || report != source.manifest { return Err(TAMPER.into()) }
                 source.confirm(&tx,project,&current,&out)?;

@@ -55,6 +55,8 @@ export function verifyBundle(app, version, { stapled = false } = {}) {
     'STUDIO_QA_CANVAS',
     'benchmarkTest',
     'editionsTest',
+    'changesTest',
+    'editchangeprep',
     'editeditions',
     'editbenchlost',
   ]) {

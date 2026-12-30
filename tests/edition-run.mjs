@@ -8,9 +8,23 @@ import {
   readFileSync, realpathSync, renameSync, symlinkSync, constants,
 } from 'node:fs'
 
-const [group, name] = process.argv.slice(2)
+const [task, name] = process.argv.slice(2)
+const changes = task?.startsWith('change-')
+const group = changes ? task.slice(7) : task
 const from = name?.match(/0[1-5]$/)?.[0] ?? '01'
-const cases = {
+const cases = changes ? {
+  old: ['editchanges'],
+  fresh: ['editchangeprep','editchanges'],
+  damage: ['editchangebad'],
+  missing: ['editchangebad'],
+  link: ['editchangebad'],
+  meta: ['editchangebad'],
+  altered: ['editchangebad'],
+  unlock: ['editchangeunlock'],
+  extended: ['editchangelong','editchanges'],
+  cancel: ['editchangelong','editchangestop','editchangerace'],
+  reload: ['editeditions','editreceipt','editchanges'],
+} : {
   old: ['editload'],
   next: ['editload'],
   prior: ['editseek'],
@@ -28,15 +42,15 @@ const cases = {
 }
 assert(Object.hasOwn(cases, group) && /^[a-z][a-z0-9]{1,18}$/.test(name) && /^0[1-5]$/.test(from))
 const binaries = { old: '_작업/8단계/qa-070', prior: '_작업/8단계/qa-070-seek' }
-const app = resolve(binaries[group] ?? 'src-tauri/target/debug/yeoreum-studio')
+const app = resolve((!changes ? binaries[group] : undefined) ?? 'src-tauri/target/debug/yeoreum-studio')
 assert.equal(realpathSync(app).normalize('NFC'), app.normalize('NFC'))
 const symbols = execFileSync('/usr/bin/nm', [app], { encoding: 'utf8', maxBuffer: 100 * 1024 ** 2 })
 assert.match(symbols, / T _ys_qa_background$/m)
 const qa = realpathSync('_검수')
-const evidence = join(qa, '8단계')
-const run = 'P3-s8' + name
+const evidence = join(qa, changes ? '9단계' : '8단계')
+const run = (changes ? 'P3-s9' : 'P3-s8') + name
 const root = join(qa, '앱-' + run)
-const long = ['old', 'prior', 'next', 'seek', 'cancel', 'race'].includes(group)
+const long = changes ? ['cancel', 'extended'].includes(group) : ['old', 'prior', 'next', 'seek', 'cancel', 'race'].includes(group)
 const source = group === 'oldedit' ? 'pair' : long ? 'long' : 'cut'
 const prior = join(qa, '앱-P3-s7' + source + from)
 const check = (p) => assert.equal(realpathSync(p).normalize('NFC'), p.normalize('NFC'))
@@ -112,6 +126,7 @@ for (const scenario of cases[group]) {
   const meta = {
     run, from: source + from, group, scenario, time, elapsed: Date.now() - time, status: proc.status,
     ok: trace.ok === true && trace.background === true && proc.status === 0 && trace.errors?.length === 0,
+    uiMs: trace.uiMs, scanMs: trace.scanMs, frames: trace.frames,
     checks: trace.checks?.length, openMs: trace.openMs, seekMs: trace.seekMs, deliverMs: trace.deliverMs,
   }
   appendFileSync(join(evidence, '실행이력.jsonl'), JSON.stringify(meta) + '\n')

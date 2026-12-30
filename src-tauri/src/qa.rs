@@ -121,6 +121,13 @@ pub fn folder() -> io::Result<PathBuf> {
                 | "editcancel"
                 | "editrace"
                 | "editempty"
+                | "editchanges"
+                | "editchangeprep"
+                | "editchangebad"
+                | "editchangeunlock"
+                | "editchangelong"
+                | "editchangestop"
+                | "editchangerace"
                 | "editload"
                 | "editbroken"
                 | "editfx"
@@ -199,13 +206,14 @@ pub fn page(web: &Webview<tauri::Wry>, event: &PageLoadPayload<'_>) {
         handle.exit(2);
     });
     let script = format!(
-        "window.__studioCase={};\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "window.__studioCase={};\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
         json!(case()),
         include_str!("../../tests/generation-qa.js"),
         include_str!("../../tests/production-qa.js"),
         include_str!("../../tests/review-qa.js"),
         include_str!("../../tests/benchmark-qa.js"),
         include_str!("../../tests/editions-qa.js"),
+        include_str!("../../tests/changes-qa.js"),
         include_str!("../../tests/timeline-qa.js"),
         include_str!("../../tests/desktop-qa.js")
     );

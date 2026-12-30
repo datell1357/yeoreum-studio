@@ -45,6 +45,7 @@ import {
 } from './timeline'
 
 import { CueEditor } from './CueEditor'
+import { Changes } from './Changes.tsx'
 import { Editions } from './Editions'
 import { EffectsPanel } from './EffectsPanel'
 import { RevisionPlan } from './RevisionPlan'
@@ -423,6 +424,7 @@ function Deliver({
           <Download size={15} />
           최종 영상 렌더
         </button>
+        <Changes frame={frame} seek={seek} />
         <Editions frame={frame} seek={seek} onDelivered={onDelivered} />
         {final && (
           <>

@@ -9,6 +9,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
+pub(super) use titles::{captions_at, compare_captions};
 
 pub(super) struct Job<'a> {
     pub app: &'a AppHandle,

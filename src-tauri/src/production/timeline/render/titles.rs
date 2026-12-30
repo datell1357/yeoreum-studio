@@ -15,6 +15,102 @@ struct Line<'a> {
     text: &'a str,
 }
 
+// Only derive intervals from a timeline after proving it produces exactly the
+// SRT bytes in the verified file list, including the absence of a language.
+type Captions<'a> = (&'a plan::Edit, &'a Path, &'a [String]);
+
+fn verified_titles<'a>((edit, movie, names): Captions<'a>) -> Res<Vec<Title<'a>>> {
+    let tracks = Tracks::new(edit)?;
+    for (language, lines) in LANGS.iter().zip(&tracks.0) {
+        let name = format!("자막.{language}.srt");
+        if names.contains(&name) == lines.is_empty() {
+            return Err(TAMPER.into());
+        }
+        if !lines.is_empty() {
+            let path = resolve(movie.parent().ok_or(DENIED)?, &name)?;
+            if read_blob(&path, 4 << 20)? != srt(lines).as_bytes() {
+                return Err(TAMPER.into());
+            }
+        }
+    }
+    Ok(tracks.states(0, edit.frames()))
+}
+
+pub(in crate::production::timeline) fn captions_at(edit: &plan::Edit, index: u32) -> Res<Value> {
+    let tracks = Tracks::new(edit)?;
+    let cues = tracks.states(index, index + 1);
+    let [ko, en, ja] = cues.first().map_or([""; 3], |row| row.1);
+    Ok(json!({"ko":ko,"en":en,"ja":ja}))
+}
+
+pub(in crate::production::timeline) fn compare_captions(
+    current: Captions<'_>,
+    prior: Captions<'_>,
+    masks: &mut [u8],
+) -> Res<()> {
+    let a = verified_titles(current)?;
+    let b = verified_titles(prior)?;
+    apply_marks(&a, &b, masks);
+    Ok(())
+}
+
+fn apply_marks(a: &[Title<'_>], b: &[Title<'_>], masks: &mut [u8]) {
+    let (mut left, mut right) = ([""; 3], [""; 3]);
+    let (mut a, mut b) = (a.iter().peekable(), b.iter().peekable());
+    let mut pos = 0;
+    while pos < masks.len() {
+        if let Some((_, text)) = a.next_if(|s| s.0 as usize == pos) {
+            left = *text;
+        }
+        if let Some((_, text)) = b.next_if(|s| s.0 as usize == pos) {
+            right = *text;
+        }
+        let next = a
+            .peek()
+            .into_iter()
+            .chain(b.peek())
+            .map(|s| s.0 as usize)
+            .fold(masks.len(), usize::min);
+        let mut bits = 0;
+        for (i, (x, y)) in left.iter().zip(right).enumerate() {
+            if *x != y {
+                bits |= 4 << i;
+            }
+        }
+        if bits != 0 {
+            for m in &mut masks[pos..next] {
+                *m |= bits;
+            }
+        }
+        pos = next;
+    }
+}
+
+#[cfg(test)]
+mod compare_tests {
+    use super::*;
+
+    #[test]
+    fn marks_half_open_language_ranges_without_losing_picture_or_audio() {
+        let a = [
+            (0, ["가", "A", ""]),
+            (1, ["가", "A", "字"]),
+            (3, ["", "A", ""]),
+        ];
+        let b = [
+            (0, ["", "A", ""]),
+            (2, ["가", "", "字"]),
+            (3, ["", "A", "字"]),
+        ];
+        let mut flags = [1, 2, 3, 0];
+        apply_marks(&a, &b, &mut flags);
+        assert_eq!(flags, [5, 22, 11, 16]);
+        let mut same = [0; 4];
+        apply_marks(&a, &a, &mut same);
+        assert_eq!(same, [0; 4]);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Tracks<'a>([Vec<Line<'a>>; 3]);
 

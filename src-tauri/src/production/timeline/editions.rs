@@ -7,16 +7,32 @@ const MAIN: &str = "최종.mp4";
 #[derive(serde::Serialize, PartialEq, Debug)]
 pub(super) struct Edition {
     pub id: i64,
-    rev: i64,
+    pub(super) rev: i64,
     time: i64,
     pub hash: String,
-    file: String,
+    pub(super) file: String,
     frames: u32,
     #[serde(skip)]
     pub manifest: Value,
 }
 
 fn matching(db: &Connection, project: &str, plan: &Plan, id: Option<i64>) -> Res<Vec<Edition>> {
+    history(db, project, plan, id, false)
+}
+
+// Presentation only. Access to the selected movie always goes through
+// Edition::select with a verified plan, including for comparisons.
+pub(super) fn comparable(db: &Connection, project: &str, plan: &Plan) -> Res<Vec<Edition>> {
+    history(db, project, plan, None, true)
+}
+
+fn history(
+    db: &Connection,
+    project: &str,
+    plan: &Plan,
+    id: Option<i64>,
+    comparisons: bool,
+) -> Res<Vec<Edition>> {
     let mut q = db
         .prepare(
             "SELECT id, created_at, target_id, artifact_sha256, json_extract(payload_json,'$.rev'),
@@ -24,7 +40,9 @@ fn matching(db: &Connection, project: &str, plan: &Plan, id: Option<i64>) -> Res
          FROM audit_events
          WHERE project_id=?1 AND event_type='timeline_exported' AND step_no=6
            AND json_extract(payload_json,'$.kind')='final'
-           AND json_extract(payload_json,'$.stamp')=?2
+           AND (json_extract(payload_json,'$.stamp')=?2 OR
+             (?5 AND json_extract(payload_json,'$.timeline.aspect')=?6
+                 AND json_extract(payload_json,'$.timeline.size')=?7))
            AND json_extract(payload_json,'$.frames')=?3
            AND json_extract(payload_json,'$.file')=target_id
            AND json_type(payload_json,'$.manifest')='object'
@@ -34,7 +52,15 @@ fn matching(db: &Connection, project: &str, plan: &Plan, id: Option<i64>) -> Res
         .map_err(msg)?;
     let frames = plan.edit.frames();
     let mut rows = q
-        .query(params![project, plan.stamp, frames, id])
+        .query(params![
+            project,
+            plan.stamp,
+            frames,
+            id,
+            comparisons,
+            plan.edit.aspect,
+            plan.edit.size
+        ])
         .map_err(msg)?;
     let mut entries = vec![];
     while let Some(r) = rows.next().map_err(msg)? {
@@ -96,6 +122,11 @@ impl Edition {
             names.push(name.clone())
         }
         Ok(names)
+    }
+
+    pub(super) fn checked_path(&self, plan: &Plan) -> Res<(PathBuf, Vec<String>)> {
+        let captions = self.files(&plan.root, &self.file)?;
+        Ok((resolve(&plan.root, &self.file)?, captions))
     }
 
     pub fn frame(&self, plan: &Plan, index: u32) -> Res<Value> {
