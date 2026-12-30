@@ -55,40 +55,47 @@ pub(in crate::production::timeline) fn compare_captions(
 }
 
 fn apply_marks(a: &[Title<'_>], b: &[Title<'_>], masks: &mut [u8]) {
+    use super::super::scan::{CURRENT_ONLY, PRIOR_ONLY};
+    // Advance each subtitle clock only when its movie supplies a frame.
     let (mut left, mut right) = ([""; 3], [""; 3]);
     let (mut a, mut b) = (a.iter().peekable(), b.iter().peekable());
-    let mut pos = 0;
-    while pos < masks.len() {
-        if let Some((_, text)) = a.next_if(|s| s.0 as usize == pos) {
-            left = *text;
+    let (mut i, mut j) = (0, 0);
+    for mask in masks {
+        if *mask != PRIOR_ONLY {
+            if let Some((_, text)) = a.next_if(|s| s.0 == i) {
+                left = *text;
+            }
+            i += 1;
         }
-        if let Some((_, text)) = b.next_if(|s| s.0 as usize == pos) {
-            right = *text;
+        if *mask != CURRENT_ONLY {
+            if let Some((_, text)) = b.next_if(|s| s.0 == j) {
+                right = *text;
+            }
+            j += 1;
         }
-        let next = a
-            .peek()
-            .into_iter()
-            .chain(b.peek())
-            .map(|s| s.0 as usize)
-            .fold(masks.len(), usize::min);
-        let mut bits = 0;
-        for (i, (x, y)) in left.iter().zip(right).enumerate() {
-            if *x != y {
-                bits |= 4 << i;
+        if matches!(*mask, CURRENT_ONLY | PRIOR_ONLY) {
+            continue;
+        }
+        for (language, (x, y)) in left.iter().zip(&right).enumerate() {
+            if x != y {
+                *mask |= 4 << language;
             }
         }
-        if bits != 0 {
-            for m in &mut masks[pos..next] {
-                *m |= bits;
-            }
-        }
-        pos = next;
     }
 }
 
 #[cfg(test)]
 mod compare_tests {
     use super::*;
+
+    #[test]
+    fn different_clocks_carry_text_over_gaps_without_marking_a_missing_side() {
+        let a = [(1, ["가", "", ""]), (3, ["", "", "字"])];
+        let b = [(0, ["가", "", ""]), (2, ["", "A", ""])];
+        let mut flags = [32, 32, 1, 64, 2];
+        apply_marks(&a, &b, &mut flags);
+        assert_eq!(flags, [32, 32, 1, 64, 26]);
+    }
 
     #[test]
     fn marks_half_open_language_ranges_without_losing_picture_or_audio() {

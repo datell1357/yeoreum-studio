@@ -36,14 +36,16 @@ fn history(
     let mut q = db
         .prepare(
             "SELECT id, created_at, target_id, artifact_sha256, json_extract(payload_json,'$.rev'),
-                json_extract(payload_json,'$.manifest')
+                json_extract(payload_json,'$.manifest'), json_extract(payload_json,'$.frames')
          FROM audit_events
          WHERE project_id=?1 AND event_type='timeline_exported' AND step_no=6
            AND json_extract(payload_json,'$.kind')='final'
-           AND (json_extract(payload_json,'$.stamp')=?2 OR
-             (?5 AND json_extract(payload_json,'$.timeline.aspect')=?6
-                 AND json_extract(payload_json,'$.timeline.size')=?7))
-           AND json_extract(payload_json,'$.frames')=?3
+           AND json_type(payload_json,'$.frames')='integer'
+           AND ((json_extract(payload_json,'$.stamp')=?2 AND json_extract(payload_json,'$.frames')=?3)
+              OR (?5 AND json_extract(payload_json,'$.stamp')<>?2
+                  AND json_extract(payload_json,'$.timeline.aspect')=?6
+                  AND json_extract(payload_json,'$.timeline.size')=?7
+                  AND json_extract(payload_json,'$.frames') BETWEEN 1 AND 86400))
            AND json_extract(payload_json,'$.file')=target_id
            AND json_type(payload_json,'$.manifest')='object'
            AND artifact_sha256 IS NOT NULL AND (?4 IS NULL OR id=?4)
@@ -82,7 +84,7 @@ fn history(
             rev: r.get(4).map_err(msg)?,
             file,
             hash,
-            frames,
+            frames: r.get(6).map_err(msg)?,
             manifest,
         });
     }
@@ -239,6 +241,35 @@ mod tests {
         assert!(serde_json::from_value::<Request>(req.clone()).is_ok());
         req["path"] = json!("custom");
         assert!(serde_json::from_value::<Request>(req).is_err());
+    }
+
+    #[test]
+    fn other_lengths_need_the_snapshot_and_are_never_deliverable() {
+        let (_tmp, db, plan, e) = fixture();
+        let history = || comparable(&db, "episode", &plan).unwrap();
+        assert_eq!(history().len(), 1);
+        db.execute_batch(
+            "UPDATE audit_events SET payload_json=json_set(payload_json,'$.frames',56,
+               '$.timeline',json_object('aspect','9:16','size',480)) WHERE id=4;",
+        )
+        .unwrap();
+        let rows = history();
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].id, rows[0].frames), (4, 56));
+        assert!(Edition::select(&db, "episode", &plan, 4, &e.hash).is_err());
+        assert_eq!(matching(&db, "episode", &plan, None).unwrap(), vec![e]);
+        for invalid in [
+            "'$.timeline.size',720",
+            "'$.timeline.aspect','16:9'",
+            "'$.frames',0",
+            "'$.frames',86401",
+        ] {
+            db.execute_batch(&format!(
+                "UPDATE audit_events SET payload_json=json_set(payload_json,
+                '$.timeline.size',480,'$.timeline.aspect','9:16','$.frames',56,{invalid}) WHERE id=4;"
+            )).unwrap();
+            assert_eq!(history().len(), 1);
+        }
     }
 
     #[test]

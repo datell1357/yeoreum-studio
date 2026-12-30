@@ -1,4 +1,6 @@
 .modal.changes {
+  --added: #6ee7a8;
+  --removed: #fca5a5;
   width: min(1168px, calc(100vw - 64px));
   font-size: 13px;
   font-variant-numeric: tabular-nums;
@@ -71,22 +73,78 @@
   border-radius: 8px;
   color: var(--soft);
 }
-.changes-results {
+.changes-mode {
+  min-height: 32px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.changes-mode label {
+  font-weight: 600;
+}
+.changes-mode label:has(:enabled) {
+  cursor: pointer;
+}
+.changes-mode input:disabled {
+  cursor: default;
+}
+.changes-shortcuts {
+  margin-left: auto;
+  font-size: 12px;
+}
+.changes [data-only='added'],
+.changes-filters [data-changes='added'] b {
+  color: var(--added);
+}
+.changes [data-only='removed'],
+.changes-filters [data-changes='removed'] b {
+  color: var(--removed);
+}
+/* 창 높이가 줄면 탐색과 수정 도구를 남기고 두 화면만 함께 줄인다. */
+.changes-main > .changes-results {
+  flex: 0 1 auto;
+  height: 608px;
+  min-height: 0;
   display: grid;
+  grid-template-rows: minmax(160px, 1fr) repeat(4, auto);
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
+.changes-pair {
+  grid-template-rows: minmax(0, 1fr);
+}
 .changes-screen {
   display: grid;
-  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  grid-template: 32px minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   background: var(--floor);
   border-radius: 8px;
-  height: clamp(160px, calc(100dvh - 512px), 424px);
   overflow: hidden;
 }
 .changes-screen.with-cue {
-  grid-template-rows: minmax(0, 1fr) 48px;
+  grid-template-rows: 32px minmax(0, 1fr) 48px;
+}
+.changes-position {
+  place-self: stretch;
+  padding-inline: 16px;
+  background: var(--panel);
+  color: var(--soft);
+}
+.changes-position .mono {
+  font-size: 12px;
+}
+.changes-missing {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  padding: 16px;
+  color: var(--muted);
+  border: 1px dashed var(--stroke);
+}
+.changes-missing strong {
+  color: var(--soft);
+  font-size: 15px;
 }
 .changes-caption {
   display: grid;
@@ -182,6 +240,12 @@
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 8px;
 }
+.changes-filters.aligned {
+  grid-template-columns: repeat(3, 1fr) repeat(3, 1.25fr) repeat(2, 1fr);
+}
+.changes-filters.aligned button {
+  padding-inline: 8px;
+}
 .changes-filters button {
   height: 40px;
   padding-inline: 16px;
@@ -218,6 +282,11 @@
 .changes .btn.primary:hover:not(:disabled) {
   background: #ffd264;
 }
+@media (max-width: 1199px) {
+  .changes-filters.aligned {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
 @media (max-width: 1040px) {
   .changes-filters {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -225,8 +294,8 @@
   .changes-at {
     margin-left: 0;
   }
-  .changes-screen {
-    height: clamp(160px, calc(100dvh - 600px), 320px);
+  .changes-shortcuts {
+    display: none;
   }
 }
 @media (max-width: 840px) {
@@ -242,6 +311,9 @@
   .changes-sources .row,
   .changes-navigation {
     flex-wrap: wrap;
+  }
+  .changes-filters.aligned {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .changes-navigation > .grow {
     flex-basis: 100%;

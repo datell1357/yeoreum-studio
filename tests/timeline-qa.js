@@ -1732,8 +1732,9 @@ window.timelineTest = async function ({
     trace.unique = await output(await setEdit(board, many))
     assert(trace.unique.reusedParts === 0 && trace.unique.frames === 117, '서로 다른 9개 부분 재사용 방지')
   }
-  if (scenario.startsWith('editchange')) {
-    return window.changesTest({
+  if (scenario.startsWith('editchange') || scenario.startsWith('editalign')) {
+    const test = scenario.startsWith('editalign') ? window.alignmentTest : window.changesTest
+    return test({
       scenario, trace, assert, until, refuse, load, go, cut, take, panel, size, snap, click, write,
       $, all, wait, fit, idle, frame, matchingBoard, setEdit, output,
     })

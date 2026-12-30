@@ -56,6 +56,8 @@ export function verifyBundle(app, version, { stapled = false } = {}) {
     'benchmarkTest',
     'editionsTest',
     'changesTest',
+    'alignmentTest',
+    'editalignmix',
     'editchangeprep',
     'editeditions',
     'editbenchlost',

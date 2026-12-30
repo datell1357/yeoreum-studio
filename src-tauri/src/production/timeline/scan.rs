@@ -13,6 +13,9 @@ const FORMAT: &str = "두 최종본의 화면 크기, 프레임 수와 소리 �
 const DECODE: &str = "최종본의 영상이나 소리를 끝까지 읽을 수 없습니다.";
 const TIMEOUT: &str = "출력본 대조 시간이 초과되었습니다.";
 const CHUNK: usize = 128 * 1024;
+// Side-only positions consume one stream without making any claim about the other.
+pub(super) const CURRENT_ONLY: u8 = 32;
+pub(super) const PRIOR_ONLY: u8 = 64;
 const PCM_BYTES: usize = 48_000 / 24 * 2 * 2;
 
 #[derive(Clone, Copy)]
@@ -162,12 +165,18 @@ fn read_track(
     let mut a = vec![0; stride.min(CHUNK)];
     let mut b = vec![0; a.len()];
     for (i, mask) in masks.iter_mut().enumerate() {
+        let current = *mask != PRIOR_ONLY;
+        let prior = *mask != CURRENT_ONLY;
         let mut remaining = stride;
         while remaining > 0 {
             let n = remaining.min(a.len());
-            left.read_exact(&mut a[..n]).map_err(|_| DECODE)?;
-            right.read_exact(&mut b[..n]).map_err(|_| DECODE)?;
-            if a[..n] != b[..n] {
+            if current {
+                left.read_exact(&mut a[..n]).map_err(|_| DECODE)?;
+            }
+            if prior {
+                right.read_exact(&mut b[..n]).map_err(|_| DECODE)?;
+            }
+            if current && prior && a[..n] != b[..n] {
                 *mask |= bit;
             }
             remaining -= n;
@@ -230,19 +239,22 @@ fn scan_track(
     })
 }
 
-/// One mask per 24 fps frame. Video sets 0x01 and stereo PCM sets 0x02.
+/// One mask per comparison position. Video sets 0x01 and stereo PCM sets 0x02.
 pub(super) fn compare(
     ctx: &render::Job<'_>,
     current: &Path,
     prior: &Path,
-    frames: u32,
+    masks: &mut [u8],
     size: (u32, u32),
     check_edit: &dyn Fn() -> Res<()>,
-) -> Res<Vec<u8>> {
+) -> Res<()> {
     ctx.check()?;
+    let current_len = masks.iter().filter(|&&m| m != PRIOR_ONLY).count() as u32;
+    let prior_len = masks.iter().filter(|&&m| m != CURRENT_ONLY).count() as u32;
     let (w, h) = size;
     // Bound both the result allocation and YUV420p stride by the timeline limits.
-    if !(1..=24 * 3600).contains(&frames)
+    if !(1..=24 * 3600).contains(&current_len)
+        || !(1..=24 * 3600).contains(&prior_len)
         || !(1..=1080).contains(&w.min(h))
         || w.max(h) > 1920
         || !w.is_multiple_of(2)
@@ -251,15 +263,13 @@ pub(super) fn compare(
         return Err(FORMAT.into());
     }
     let deadline = Instant::now() + Duration::from_secs(3600);
-    for path in [current, prior] {
+    for (path, frames) in [(current, current_len), (prior, prior_len)] {
         check_format(&ctx.probe(path, false)?, frames, size)?;
     }
-    let mut masks = vec![0; frames as usize];
     for track in [Track::Video((w * h * 3 / 2) as usize), Track::Audio] {
-        scan_track(ctx, current, prior, track, &mut masks, deadline, check_edit)?;
+        scan_track(ctx, current, prior, track, masks, deadline, check_edit)?;
     }
-    ctx.check()?;
-    Ok(masks)
+    ctx.check()
 }
 
 #[cfg(test)]
@@ -288,6 +298,23 @@ mod tests {
         other[8000] = 1;
         scan(&pcm, &other, Track::Audio, &mut masks)?;
         assert_eq!(masks, [3, 2, 0, 1]);
+        Ok(())
+    }
+
+    #[test]
+    fn gaps_consume_only_the_present_frame_but_still_require_its_bytes() -> Res<()> {
+        let mut masks = [PRIOR_ONLY, 0, CURRENT_ONLY, 0, 0, CURRENT_ONLY];
+        scan(&[1, 9, 2, 3, 8], &[7, 1, 4, 3], Track::Video(1), &mut masks)?;
+        assert_eq!(masks, [64, 0, 32, 1, 0, 32]);
+        let mut a = vec![0; PCM_BYTES * 5];
+        let mut b = vec![0; PCM_BYTES * 4];
+        a[PCM_BYTES] = 1; // inserted
+        b[0] = 1; // removed
+        b[PCM_BYTES * 4 - 1] = 1;
+        scan(&a, &b, Track::Audio, &mut masks)?;
+        assert_eq!(masks, [64, 0, 32, 1, 2, 32]);
+        assert!(scan(&a[..a.len() - 4], &b, Track::Audio, &mut masks).is_err());
+        assert!(scan(&[1], &[], Track::Video(1), &mut [PRIOR_ONLY, CURRENT_ONLY]).is_err());
         Ok(())
     }
 

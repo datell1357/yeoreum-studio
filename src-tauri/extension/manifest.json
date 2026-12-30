@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "여름스튜디오",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "앱에서 확인한 원문과 참조를 열린 탭에 입력하고 직접 선택한 결과 한 건을 작업실로 옮깁니다.",
   "action": {
     "default_title": "여름스튜디오 연결",

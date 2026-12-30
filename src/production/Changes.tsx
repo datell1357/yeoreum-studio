@@ -14,7 +14,10 @@ import {
 } from 'lucide-react'
 import { errorText } from '../model'
 import { Busy, IconButton } from '../ui'
-import { checkedMasks, editRange, filters, groupChanges, locateChange, type Filter, type Report } from './changes.ts'
+import {
+  checkedAlignment, checkedMasks, checkedPair, comparisonRequest, editRange, filtersFor, framesAt, groupChanges,
+  locateChange, positionOf, type Filter, type Pair, type Report,
+} from './changes.ts'
 import { Numeric } from './controls'
 import { advance } from './frames'
 import { stamp } from './production'
@@ -26,14 +29,15 @@ type Props = { frame: number; seek: (frame: number) => void }
 type Row = Pick<Receipt, 'rev' | 'time' | 'hash' | 'frames' | 'file'> & { id: number }
 type Candidates = { current: Row; choices: Row[] }
 type List = { query: Query; rev: number; data?: Candidates; error?: string }
-type Output = Pick<Row, 'id' | 'hash'>
-type Scan = { request: { rev: number; current: Output; prior: Output }; masks: number[] }
-type Subtitles = Record<'ko' | 'en' | 'ja', string>
-type Pair = { current: string; prior: string; captions: { current: Subtitles; prior: Subtitles } }
+type Scan = {
+  request: ReturnType<typeof comparisonRequest>
+  masks: number[]
+  alignment?: ReturnType<typeof checkedAlignment>
+}
 const published = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'medium' })
 const number = (n: number) => n.toLocaleString('ko-KR')
-const describe = (row: Row) => row.rev + '판 · ' + published.format(row.time) + ' · 기록 #' + row.id
-const identify = ({ id, hash }: Row) => ({ id, hash })
+const describe = (row: Row) =>
+  row.rev + '판 · ' + number(row.frames) + '프레임 · ' + published.format(row.time) + ' · 기록 #' + row.id
 
 function checkCandidates({ current, choices }: Candidates) {
   if (!current) throw Error('현재 편집판으로 최종 영상을 먼저 출력하세요.')
@@ -43,7 +47,7 @@ function checkCandidates({ current, choices }: Candidates) {
     if (
       !row || !Number.isSafeInteger(row.id) || seen.has(row.id) ||
       !Number.isSafeInteger(row.rev) || !Number.isSafeInteger(row.frames) ||
-      row.frames < 1 || row.frames !== current.frames ||
+      row.frames < 1 ||
       !Number.isFinite(new Date(row.time).getTime()) || !row.hash || typeof row.hash !== 'string'
     )
       throw Error('출력본 기록이나 길이를 확인할 수 없습니다. 목록을 다시 읽으세요.')
@@ -55,6 +59,7 @@ function checkCandidates({ current, choices }: Candidates) {
 function usePair(scan: Scan, index: number, fail: (error: string) => void) {
   const { query } = useSession()
   const target = useMemo(() => ({ ...scan.request, index }), [scan, index])
+  const frames = useMemo(() => framesAt(scan.alignment?.spans, index), [scan, index])
   const pending = useRef(Promise.resolve())
   const [images, setImages] = useState<{ target: typeof target; pair: Pair; loaded: number }>()
 
@@ -65,13 +70,7 @@ function usePair(scan: Scan, index: number, fail: (error: string) => void) {
         if (!live) return
         try {
           const pair = await runTimeline<Pair>(query, 'compare_frame', target)
-          if (!pair?.current?.startsWith('data:image/') || !pair.prior?.startsWith('data:image/'))
-            throw Error('두 출력본의 화면을 모두 읽을 수 없습니다.')
-          for (const side of [pair.captions.current, pair.captions.prior]) {
-            if ([side.ko, side.en, side.ja].some((v) => typeof v !== 'string'))
-              throw Error('자막 내용을 확인할 수 없습니다.')
-          }
-          if (live) setImages({ target, pair, loaded: 0 })
+          if (live) setImages({ target, pair: checkedPair(pair, frames), loaded: 0 })
         } catch (e) {
           if (live) fail('프레임 확인 실패 · ' + errorText(e))
         }
@@ -81,18 +80,20 @@ function usePair(scan: Scan, index: number, fail: (error: string) => void) {
       live = false
       window.clearTimeout(timer)
     }
-  }, [query, target, fail])
+  }, [query, target, frames, fail])
 
   // 같은 위치로 되돌아와도 이전 요청의 이미지나 로드 이벤트를 재사용하지 않는다.
   const shown = images?.target === target ? images : undefined
   function loaded(bit: number) {
     setImages((v) => v?.target === target ? { ...v, loaded: v.loaded | bit } : v)
   }
-  return { pair: shown?.pair, ready: shown?.loaded === 3, loaded }
+  const expected = (frames.current === null ? 0 : 1) | (frames.prior === null ? 0 : 2)
+  return { frames, pair: shown?.pair, ready: shown?.loaded === expected, loaded }
 }
 
 function Results({ scan, frame, seek, fail }: Props & { scan: Scan; fail: (error: string) => void }) {
-  const { masks } = scan
+  const { masks, alignment } = scan
+  const filters = filtersFor(!!alignment)
   const last = masks.length - 1
   const [filter, setFilter] = useState<Filter>('all')
   const [outside, setOutside] = useState(false)
@@ -106,15 +107,22 @@ function Results({ scan, frame, seek, fail }: Props & { scan: Scan; fail: (error
     [masks, filter, exclude]
   )
   const ranges = result?.ranges ?? []
-  const index = position ?? ranges[0]?.start ?? Math.min(last, Math.max(0, frame))
+  const lastCurrent = last - (alignment?.removed ?? 0)
+  const index = position ?? ranges[0]?.start ?? positionOf(alignment?.spans, Math.min(lastCurrent, Math.max(0, frame)))
   const { current, prev, next } = locateChange(ranges, index)
   const hit = ranges[current]
-  const { pair, ready, loaded } = usePair(scan, index, fail)
+  const { frames, pair, ready, loaded } = usePair(scan, index, fail)
+  const only = frames.current === null ? 'removed' : frames.prior === null ? 'added' : undefined
   const items = filters.slice(1).filter(({ bit }) => masks[index] & bit).map(({ label }) => label)
   const lang = filter === 'ko' || filter === 'en' || filter === 'ja' ? filter : null
   const slider = useRef<HTMLInputElement>(null)
 
   useLayoutEffect(() => slider.current?.focus({ preventScroll: true }), [])
+
+  function selectFilter(key: Filter) {
+    setFilter(key)
+    move(undefined)
+  }
 
   function keys(e: KeyboardEvent) {
     if (e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return
@@ -125,6 +133,18 @@ function Results({ scan, frame, seek, fail }: Props & { scan: Scan; fail: (error
     } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault()
       move(advance(index, masks.length, e.key === 'ArrowLeft' ? -1 : 1, e.shiftKey))
+    } else if (e.key === 'PageUp' || e.key === 'PageDown') {
+      e.preventDefault()
+      const at = e.key === 'PageUp' ? prev : next
+      if (at != null) move(at)
+    } else if (result && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault()
+      const step = e.key === 'ArrowUp' ? -1 : 1
+      const i = filters.findIndex((item) => item.key === filter)
+      const { key } = filters[(i + step + filters.length) % filters.length]
+      selectFilter(key)
+      if (e.target instanceof Element && e.target.closest('.changes-filters'))
+        e.currentTarget.querySelector<HTMLButtonElement>('[data-changes="' + key + '"]')?.focus()
     }
   }
 
@@ -135,41 +155,67 @@ function Results({ scan, frame, seek, fail }: Props & { scan: Scan; fail: (error
         aria-busy={!ready}
         data-changes={ready ? 'pair' : undefined}
         data-index={ready ? index : undefined}
+        data-current={ready ? frames.current ?? '' : undefined}
+        data-prior={ready ? frames.prior ?? '' : undefined}
         key={index}
       >
-        {(['current', 'prior'] as const).map((side) => (
-          <div key={side} className={lang ? 'changes-screen with-cue' : 'changes-screen'}>
-            {pair && (
-              <img
-                src={pair[side]}
-                alt={(side === 'current' ? '현재' : '기준') + ' 출력본 ' + index + '번 프레임'}
-                data-changes={ready ? side : undefined}
-                hidden={!ready}
-                onLoad={() => loaded(side === 'current' ? 1 : 2)}
-                onError={() => fail('두 출력본의 화면을 표시할 수 없습니다. 다시 검사하세요.')}
-              />
-            )}
-            {!ready && <Busy>{side === 'current' ? '현재' : '기준'} 화면 준비 중</Busy>}
-            {lang && ready && pair && (
-              <div className="changes-caption">
-                <span className="mono">{lang.toUpperCase()} SRT</span>
-                <span data-changes={side + '-cue'} lang={lang} title={pair.captions[side][lang]}>
-                  {pair.captions[side][lang] || '자막 없음'}
-                </span>
+        {(['current', 'prior'] as const).map((side) => {
+          const label = side === 'current' ? '현재' : '기준'
+          const actual = frames[side]
+          const image = pair?.[side]
+          const cue = lang ? pair?.captions[side]?.[lang] : undefined
+          if (actual === null) return (
+            <div key={side} className="changes-screen changes-missing">
+              <strong>{label} 화면 없음</strong>
+              <span>{side === 'current'
+                ? '기준판에만 있는 위치라 편집으로 이동할 수 없습니다.'
+                : '현재판에만 있는 위치입니다.'}</span>
+            </div>
+          )
+          return (
+            <div key={side} className={lang ? 'changes-screen with-cue' : 'changes-screen'}>
+              <div className="row between changes-position" data-only={only}>
+                <strong>{label} {actual}번 프레임{only && ' · ' + label + '만'}</strong>
+                <span className="mono">{stamp(actual)}</span>
               </div>
-            )}
-          </div>
-        ))}
+              {image && (
+                <img
+                  src={image}
+                  alt={label + ' 출력본 ' + actual + '번 프레임'}
+                  data-changes={ready ? side : undefined}
+                  hidden={!ready}
+                  onLoad={() => loaded(side === 'current' ? 1 : 2)}
+                  onError={(e) => {
+                    if (e.currentTarget.isConnected) fail(label + ' 화면을 표시할 수 없습니다. 다시 검사하세요.')
+                  }}
+                />
+              )}
+              {!ready && <Busy>{label} 화면 준비 중</Busy>}
+              {lang && ready && (
+                <div className="changes-caption">
+                  <span className="mono">{lang.toUpperCase()} SRT</span>
+                  <span data-changes={side + '-cue'} lang={lang} title={cue}>
+                    {cue || '자막 없음'}
+                  </span>
+                </div>
+              )}
+            </div>
+          )
+        })}
       </div>
       <div className="changes-transport">
-        <span className="mono" title="분:초:프레임">
-          <b>{stamp(index)}</b> / {stamp(masks.length)}
-        </span>
+        {alignment ? (
+          <span className="mono">대조 <b>{index}번</b> / 끝 {last}번</span>
+        ) : (
+          <span className="mono" title="분:초:프레임">
+            <b>{stamp(index)}</b> / {stamp(masks.length)}
+          </span>
+        )}
         <div className="row">
-          <IconButton label="첫 프레임" disabled={!index} onClick={() => move(0)}><SkipBack /></IconButton>
-          <IconButton label="이전 프레임" disabled={!index} onClick={() => move(index - 1)}><ChevronLeft /></IconButton>
-          <IconButton label="다음 프레임" disabled={index === last} onClick={() => move(index + 1)}><ChevronRight /></IconButton>
-          <IconButton label="마지막 프레임" disabled={index === last} onClick={() => move(last)}><SkipForward /></IconButton>
+          <IconButton label={alignment ? '첫 대조 위치' : '첫 프레임'} disabled={!index} onClick={() => move(0)}><SkipBack /></IconButton>
+          <IconButton label={alignment ? '이전 대조 위치' : '이전 프레임'} disabled={!index} onClick={() => move(index - 1)}><ChevronLeft /></IconButton>
+          <IconButton label={alignment ? '다음 대조 위치' : '다음 프레임'} disabled={index === last} onClick={() => move(index + 1)}><ChevronRight /></IconButton>
+          <IconButton label={alignment ? '마지막 대조 위치' : '마지막 프레임'} disabled={index === last} onClick={() => move(last)}><SkipForward /></IconButton>
         </div>
         <input
           ref={slider}
@@ -179,14 +225,14 @@ function Results({ scan, frame, seek, fail }: Props & { scan: Scan; fail: (error
           max={last}
           step={1}
           value={index}
-          aria-label="비교 시점"
-          aria-valuetext={index + '번 · ' + stamp(index)}
+          aria-label={alignment ? '대조 위치 탐색' : '비교 시점'}
+          aria-valuetext={alignment ? '대조 위치 ' + index + '번' : index + '번 · ' + stamp(index)}
           onChange={(e) => move(e.currentTarget.valueAsNumber)}
         />
-        <Numeric label="프레임" min={0} max={last} value={index} change={move} />
+        <Numeric label={alignment ? '대조 위치' : '프레임'} min={0} max={last} value={index} change={move} />
       </div>
       <div className="row changes-scope">
-        <strong>수정 범위</strong>
+        <strong>수정 범위{alignment && ' (대조 위치)'}</strong>
         {(['start', 'end'] as const).map((key) => (
           <label key={key} className="row">
             {key === 'start' ? '시작' : '끝'}
@@ -222,8 +268,12 @@ function Results({ scan, frame, seek, fail }: Props & { scan: Scan; fail: (error
         </button>
         {range ? (
           <>
-            <span className="muted" id="changes-bounds">양 끝 포함 · {number(range.end - range.start + 1)}프레임</span>
-            <span className="changes-at">이 프레임 · {items.join(', ') || '차이 없음'}</span>
+            <span className="muted" id="changes-bounds">
+              양 끝 포함 · {number(range.end - range.start + 1)}{alignment ? '개' : '프레임'}
+            </span>
+            <span className="changes-at" data-only={only}>
+              {alignment ? '이 위치' : '이 프레임'} · {items.join(', ') || '차이 없음'}
+            </span>
           </>
         ) : (
           <span className="error" id="changes-bounds" data-changes="error" role="alert">
@@ -231,17 +281,14 @@ function Results({ scan, frame, seek, fail }: Props & { scan: Scan; fail: (error
           </span>
         )}
       </div>
-      <div className="changes-filters" role="group" aria-label="변경 항목">
+      <div className={alignment ? 'changes-filters aligned' : 'changes-filters'} role="group" aria-label="변경 항목">
         {filters.map(({ key, label }) => (
           <button
             key={key}
             data-changes={key}
             disabled={!result}
             aria-pressed={filter === key}
-            onClick={() => {
-              setFilter(key)
-              move(undefined)
-            }}
+            onClick={() => selectFilter(key)}
           >
             {label}
             <b>{result && number(result.counts[key])}</b>
@@ -251,7 +298,7 @@ function Results({ scan, frame, seek, fail }: Props & { scan: Scan; fail: (error
       <div className="row changes-navigation">
         {result ? (
           <div className="row grow" role="status" data-changes="result" data-count={result.count} data-ranges={ranges.length}>
-            <strong>{outside ? '범위 밖' : '변경'} {number(result.count)}프레임 · {number(ranges.length)}구간</strong>
+            <strong>{outside ? '범위 밖' : '변경'} {number(result.count)}{alignment ? '곳' : '프레임'} · {number(ranges.length)}구간</strong>
             <span className="muted">
               {hit
                 ? number(current + 1) + '번째 구간 · ' + (hit.start === hit.end ? hit.start : hit.start + '~' + hit.end) + '번'
@@ -259,13 +306,19 @@ function Results({ scan, frame, seek, fail }: Props & { scan: Scan; fail: (error
             </span>
           </div>
         ) : <span className="grow muted">수정 범위를 확인하세요.</span>}
-        <button className="btn" data-changes="prev" disabled={prev == null} onClick={() => move(prev)}>
+        <button className="btn" data-changes="prev" aria-keyshortcuts="PageUp" disabled={prev == null} onClick={() => move(prev)}>
           <ChevronLeft size={16} />이전 구간
         </button>
-        <button className="btn" data-changes="next" disabled={next == null} onClick={() => move(next)}>
+        <button className="btn" data-changes="next" aria-keyshortcuts="PageDown" disabled={next == null} onClick={() => move(next)}>
           다음 구간<ChevronRight size={16} />
         </button>
-        <button className="btn primary large" data-changes="jump" disabled={!ready || !range} onClick={() => seek(index)}>
+        <button
+          className="btn primary large"
+          data-changes="jump"
+          disabled={!ready || !range || frames.current === null}
+          title={frames.current === null ? '기준판에만 있는 위치입니다.' : '현재판 ' + frames.current + '번 프레임'}
+          onClick={() => { if (frames.current !== null) seek(frames.current) }}
+        >
           편집으로 이동<ArrowRight size={16} />
         </button>
       </div>
@@ -276,6 +329,10 @@ function Results({ scan, frame, seek, fail }: Props & { scan: Scan; fail: (error
 function Compare({ current, choices, frame, seek }: Candidates & Props) {
   const { rev, query, busy, job } = useSession()
   const [prior, choose] = useState(choices[0])
+  const [bySource, setBySource] = useState(false)
+  const differentLength = current.frames !== prior.frames
+  const request = comparisonRequest(rev, current, prior, bySource)
+  const aligned = !!request.aligned
   const [scan, setScan] = useState<Scan>()
   const [error, fail] = useState('')
   const [running, setRunning] = useState<'scan' | 'stop'>()
@@ -304,10 +361,15 @@ function Compare({ current, choices, frame, seek }: Candidates & Props) {
       setScan(undefined)
       fail('')
       setRunning('scan')
-      const request = { rev, current: identify(current), prior: identify(prior) }
       try {
         const report = await runTimeline<Report>(query, 'compare_outputs', request)
-        if (!task.cancellation) setScan({ request, masks: checkedMasks(report, current.frames) })
+        if (task.cancellation) return
+        if (aligned) {
+          const alignment = checkedAlignment(report, current.frames, prior.frames)
+          setScan({ request, masks: report.masks, alignment })
+        } else {
+          setScan({ request, masks: checkedMasks(report, current.frames) })
+        }
       } catch (e) {
         if (!task.cancellation) fail(errorText(e) || '출력본을 검사할 수 없습니다.')
       } finally {
@@ -319,7 +381,8 @@ function Compare({ current, choices, frame, seek }: Candidates & Props) {
     })
   }
 
-  const result = !error && !running && scan
+  const result = error || running ? undefined : scan
+  const alignment = result?.alignment
   return (
     <>
       <div className="dialog-main changes-main">
@@ -339,15 +402,16 @@ function Compare({ current, choices, frame, seek }: Candidates & Props) {
             <select
               id="changes-prior"
               data-changes="select"
-              disabled={!!busy}
+              disabled={!!busy || !!running}
               value={prior.id}
               title={prior.file}
               onChange={(e) => {
                 const id = Number(e.currentTarget.value)
                 const row = choices.find((item) => item.id === id)
-                if (!row || row === prior || busy) return
+                if (!row || row === prior || busy || running) return
                 setScan(undefined)
                 fail('')
+                setBySource(false)
                 choose(row)
               }}
             >
@@ -358,6 +422,37 @@ function Compare({ current, choices, frame, seek }: Candidates & Props) {
               ))}
             </select>
           </div>
+        </div>
+        <div className="row changes-mode">
+          <label className="row">
+            <input
+              type="checkbox"
+              data-changes="aligned"
+              checked={aligned}
+              disabled={differentLength || !!busy || !!running}
+              onChange={(e) => {
+                setScan(undefined)
+                fail('')
+                setBySource(e.currentTarget.checked)
+              }}
+            />
+            원본 기준 대조
+          </label>
+          {result && alignment ? (
+            <>
+              <strong>대조 위치 {number(result.masks.length)}개</strong>
+              <span>대응 {number(alignment.matched)}쌍</span>
+              <span data-only="added">현재만 {number(alignment.added)}개</span>
+              <span data-only="removed">기준만 {number(alignment.removed)}개</span>
+              {alignment.repeated && <span className="warning">반복한 원본은 여러 위치에 대응할 수 있습니다.</span>}
+            </>
+          ) : (
+            <span className="muted">
+              {differentLength ? '길이가 달라 같은 원본 위치끼리 대조합니다.'
+                : aligned ? '같은 원본 위치끼리 대조합니다.' : '두 출력본의 같은 번호끼리 대조합니다.'}
+            </span>
+          )}
+          {result && <span className="muted changes-shortcuts">↑↓ 항목 · PgUp/PgDn 구간</span>}
         </div>
         {result ? (
           <Results scan={result} frame={frame} seek={seek} fail={fail} />
@@ -370,7 +465,9 @@ function Compare({ current, choices, frame, seek }: Candidates & Props) {
             ) : (
               <>
                 <strong>기준 출력본을 고르고 검사를 시작하세요.</strong>
-                <p>모든 프레임에서 영상 화소와 소리, 한국어·영어·일본어 자막을 비교합니다.</p>
+                <p>{aligned
+                  ? '대응하는 위치의 영상·소리·세 언어 자막을 비교하고 한쪽에만 있는 부분을 따로 표시합니다.'
+                  : '모든 프레임에서 영상 화소와 소리, 한국어·영어·일본어 자막을 비교합니다.'}</p>
               </>
             )}
           </div>
@@ -493,8 +590,7 @@ export function Changes({ frame, seek }: Props) {
             <header className="row dialog-head">
               <h2 id="changes-title">변경 구간 찾기</h2>
               <span className="grow muted">
-                같은 회차 · 같은 길이와 화면 크기
-                {data && ' · ' + number(data.current.frames) + '프레임 · 24fps'}
+                같은 회차 · 같은 화면 크기 · 24fps
               </span>
               <button className="btn" data-changes="reload" disabled={!!busy} onClick={load}>
                 <RefreshCw size={15} />목록 다시 읽기
@@ -513,7 +609,7 @@ export function Changes({ frame, seek }: Props) {
                 ) : data ? (
                   <>
                     <strong>현재 {data.current.rev}판과 비교할 이전 출력본이 없습니다.</strong>
-                    <p>같은 회차에서 길이와 화면 크기가 같은 최종 영상이 두 개 이상 필요합니다. 원본과 발행 기록을 확인하세요.</p>
+                    <p>같은 회차에서 화면 크기가 같은 최종 영상이 두 개 이상 필요합니다. 원본과 발행 기록을 확인하세요.</p>
                   </>
                 ) : <Busy>출력본 목록 확인 중</Busy>}
               </div>

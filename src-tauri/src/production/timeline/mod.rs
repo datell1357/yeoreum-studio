@@ -1,5 +1,6 @@
 //! STEP 06. No caller supplies a path to an output, decoder, or script.
 use super::*;
+mod alignment;
 mod audio;
 mod changes;
 mod editions;
@@ -67,6 +68,8 @@ pub enum Request {
         rev: i64,
         current: changes::Record,
         prior: changes::Record,
+        #[serde(default)]
+        aligned: bool,
         index: u32,
     },
     Editions {
@@ -483,11 +486,13 @@ impl Backend {
                 rev,
                 current,
                 prior,
+                aligned,
                 index,
             } => changes::RequestPair {
                 rev,
                 current,
                 prior,
+                aligned,
             }
             .run(self, app, owner, profile, project, Some(index)),
             Editions { rev } => {
