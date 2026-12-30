@@ -65,7 +65,7 @@ pub(super) fn write(plan: &Plan, out: &Path, dest: &Path) -> Res<Value> {
             c.len(),
             s.frames,
             json!({"studio":{
-                "take":s.take.id,"sha256":s.take.hash,"captions":c.captions,"script":c.script
+                "take":s.take.id,"sha256":s.take.hash,"captions":plan.edit.cues.is_none().then_some(&c.captions),"script":c.script
             }}),
         ));
         writeln!(
@@ -115,6 +115,16 @@ pub(super) fn write(plan: &Plan, out: &Path, dest: &Path) -> Res<Value> {
         &serde_json::to_vec_pretty(&otio).map_err(msg)?,
     )?;
     write_new(&out.join("편집.fcpxml"), xml.as_bytes())?;
+    if plan.edit.cues.is_some()
+        || !plan.edit.overlays.is_empty()
+        || plan
+            .edit
+            .clips
+            .iter()
+            .any(|c| !c.motion.is_empty() || c.fade_in + c.fade_out + c.audio_in + c.audio_out > 0)
+    {
+        write_new(&out.join("상세편집.json"),&serde_json::to_vec_pretty(&json!({"fps":24,"edit":plan.edit,"sources":plan.provenance(),"notice":"외부 편집본은 원본 컷과 혼합 음향입니다. 영상 효과와 겹침은 이 파일, 자막은 SRT를 참조하세요."})).map_err(msg)?)?;
+    }
     Ok(json!({"xml":"편집.fcpxml","sound":SOUND,"width":w,"height":h,"fps":24}))
 }
 

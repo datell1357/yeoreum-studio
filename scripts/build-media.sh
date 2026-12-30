@@ -4,7 +4,7 @@ set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
 cd "$(dirname "$0")/.."
 root=$PWD
-work="$root/_작업/4단계/ffmpeg"
+work="$root/_작업/5단계/ffmpeg"
 dest="$root/src-tauri/media"
 version=9.0.3
 archive=ffmpeg-$version.tar.xz
@@ -69,10 +69,10 @@ options=(
     --disable-gpl --disable-nonfree --disable-version3 --disable-network
     --disable-autodetect --disable-everything --disable-avdevice --disable-ffplay
     --enable-ffmpeg --enable-ffprobe --enable-pthreads --enable-zlib --enable-videotoolbox
-    --enable-protocol=file --enable-demuxer=image2,image_png_pipe,image_jpeg_pipe,mov,wav,aiff,mp3,aac,flac,pcm_s16le
-    --enable-muxer=image2,mov,mp4,wav,pcm_s16le --enable-parser=h264,png,mjpeg,aac,mpegaudio,flac
-    --enable-decoder=h264,png,mjpeg,aac,alac,mp3,mp3float,flac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_u8 --enable-encoder=h264_videotoolbox,png,aac,pcm_s16le
-    --enable-filter=scale,format,setsar,fps,trim,setpts,colorspace,setparams,select,concat,pad,overlay,tpad,aformat,aresample,atrim,asetpts,apad,anull,anullsrc,volume,amix,adelay,silencedetect
+    --enable-protocol=file --enable-demuxer=concat,rawvideo,image2,image_png_pipe,image_jpeg_pipe,mov,wav,aiff,mp3,aac,flac,pcm_s16le
+    --enable-muxer=rawvideo,image2,mov,mp4,wav,pcm_s16le --enable-parser=h264,png,mjpeg,aac,mpegaudio,flac
+    --enable-decoder=rawvideo,h264,png,mjpeg,aac,alac,mp3,mp3float,flac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_u8 --enable-encoder=rawvideo,h264_videotoolbox,png,aac,pcm_s16le
+    --enable-filter=scale,format,setsar,fps,trim,setpts,colorspace,setparams,select,concat,pad,overlay,tpad,aformat,aresample,atrim,asetpts,apad,anull,anullsrc,volume,amix,adelay,silencedetect,fade,rotate,blend,split,colorchannelmixer,geq,crop,color,null,settb,loop,alphamerge,framestep,sendcmd,perspective,zoompan,negate,trim,setsar,transpose,lut,tmix,xfade,atempo,afade,select,boxblur
 )
 "${build_env[@]}" nice -n 12 ./configure "${options[@]}" > "$logs/configure.log" 2>&1 ||
     { tail -n 20 "$logs/configure.log" >&2; exit 1; }
@@ -82,7 +82,7 @@ for component in FFMPEG FFPROBE VIDEOTOOLBOX ZLIB FILE_PROTOCOL H264_VIDEOTOOLBO
     TRIM_FILTER SETPTS_FILTER COLORSPACE_FILTER CONCAT_FILTER PAD_FILTER OVERLAY_FILTER \
     AAC_ENCODER AAC_DECODER WAV_DEMUXER AIFF_DEMUXER WAV_MUXER PCM_S16LE_ENCODER \
     PCM_S16LE_DECODER PCM_S16BE_DECODER PCM_S16LE_MUXER ARESAMPLE_FILTER ATRIM_FILTER \
-    ASETPTS_FILTER TPAD_FILTER SILENCEDETECT_FILTER; do
+    ASETPTS_FILTER FADE_FILTER ROTATE_FILTER GEQ_FILTER CONCAT_DEMUXER RAWVIDEO_DECODER RAWVIDEO_ENCODER TPAD_FILTER SILENCEDETECT_FILTER; do
     grep -qx "#define CONFIG_$component 1" config.h config_components.h || fail "누락 $component"
 done
 for feature in GPL NONFREE VERSION3 NETWORK SHARED; do

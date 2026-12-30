@@ -24,12 +24,12 @@ import {
   branchNames,
   startScores,
   type Feedback,
-  type Proof,
   type Subject,
 } from './frames'
 import { Group } from './controls'
 import { useBranch, canPromote } from './BoardTakes'
 import { ReviewPlayer, type Controller } from './ReviewPlayer'
+import { firstUsable, savedRange, tailRequest, usage, type Choice, type ReviewProof } from './ReviewRange'
 import { FeedbackDialog, ImportTake } from './ReviewActions'
 import './review.css'
 
@@ -38,7 +38,7 @@ function Inspection({ subject, changed }: { subject: Subject; changed: () => voi
   const { active, notice, modal, update, state } = useStudio()
   const { query, setVersions, reviewDock, job, busy, versions, reviewDrafts } = useSession()
   const initial = take.locked ? null : reviewDrafts.get(take.id)
-  const [meta, ready] = useState<Proof | null>(null),
+  const [meta, ready] = useState<ReviewProof | null>(null),
     [error, fail] = useState(''),
     [attempt, retry] = useState(0)
   const [scores, set] = useState(
@@ -49,13 +49,26 @@ function Inspection({ subject, changed }: { subject: Subject; changed: () => voi
     [failure, classify] = useState(initial?.failure ?? take.failure ?? 'none'),
     [refund, memo] = useState(initial?.refund ?? take.refund ?? '')
   const [status, judge] = useState<Take['status']>(initial?.status ?? take.status)
+  const [choice, choose] = useState<Choice | null>(null)
+  const [endReceipt, confirmEnd] = useState<string | null>(null)
   const controller = useRef<Controller>(null)
   const locked = take.locked
+  const hasTail = !!meta && meta.right > meta.count
+  const first = firstUsable(version.model)
+  const saved = savedRange(take, version.id, meta)
+  const tail = meta && status === 'passed' ? tailRequest(meta, choice, endReceipt) : null
+  const savedEnd = saved?.end ?? meta?.count ?? 0
+  const stale =
+    !!meta &&
+    take.status === 'passed' &&
+    (meta.needsReview || (take.scores as { proof?: string } | null)?.proof !== meta.proof)
   const parent = versions.flatMap((v) => v.results).find((t) => t.id === take.parent)
   const scale = Object.keys(scoreLabels) as (keyof typeof scoreLabels)[]
   const canPass =
     (take.kind === 'image' || !!meta?.left) && (!scores.animation || scores.animation.every(Boolean))
   const unsaved =
+    (choice !== null && status === 'passed') ||
+    stale ||
     !!note.trim() ||
     status !== take.status ||
     failure !== (take.failure ?? 'none') ||
@@ -69,15 +82,17 @@ function Inspection({ subject, changed }: { subject: Subject; changed: () => voi
     !!meta &&
     status !== 'pending' &&
     scale.every((k) => scores[k] > 0) &&
-    (status === 'passed' ? canPass : !!scores.notes.length)
+    (status === 'passed' ? canPass && (!hasTail || !!tail) : !!scores.notes.length)
   useEffect(() => {
     let mounted = true
     ready(null)
+    choose(null)
+    confirmEnd(null)
     fail('')
     let timer = 0
     const inspect = () => {
       if (mounted)
-        takeQuery<Proof>(query, 'inspect', { id: take.id, refresh: attempt > 0 })
+        takeQuery<ReviewProof>(query, 'inspect', { id: take.id, refresh: attempt > 0 && !locked })
           .then((result) => {
             if (mounted) ready(result)
           })
@@ -102,10 +117,14 @@ function Inspection({ subject, changed }: { subject: Subject; changed: () => voi
         proof: meta.proof,
         scores,
         status,
+        tail,
         failure: failure === 'none' ? null : failure,
         refund: refund.trim() || null,
       })
       reviewDrafts.delete(take.id)
+      if (meta.needsReview) ready({ ...meta, needsReview: false })
+      choose(null)
+      confirmEnd(null)
       setVersions(data)
       changed()
       update({ ...state })
@@ -126,6 +145,7 @@ function Inspection({ subject, changed }: { subject: Subject; changed: () => voi
         ' · ' +
         take.hash.slice(0, 12) +
         '\n' +
+        (hasTail ? '사용 범위 ' + usage(first, savedEnd) + '\n' : '') +
         (locked
           ? '판정을 다시 변경할 수 있습니다. 잠금 해제 이력이 남습니다.'
           : '원본과 검수 자료를 다시 대조하고 판정을 잠급니다. 수정은 새 판에서 이어갈 수 있습니다.'),
@@ -138,8 +158,12 @@ function Inspection({ subject, changed }: { subject: Subject; changed: () => voi
               locked: !locked,
               hash: take.hash,
               approved: true,
+              review: saved?.id,
             })
           )
+          choose(null)
+          confirmEnd(null)
+          if (locked && error) reload()
           notice(locked ? '확정본 잠금을 해제했습니다.' : '원본과 판정을 잠갔습니다.')
         }),
     })
@@ -156,23 +180,33 @@ function Inspection({ subject, changed }: { subject: Subject; changed: () => voi
     pin(null)
   }
   const reload = () => retry((n) => n + 1)
+  function rangeStatus(proof: ReviewProof) {
+    if (locked) return (saved ? '확정' : '이전 잠금 · 공통 구간만 사용') + ' · ' + usage(first, savedEnd)
+    if (status === 'needs_edit' || status === 'rejected') return '끝부분 선택은 채택할 때만 반영됩니다.'
+    if (choice === 'include' && endReceipt) return '결과 끝 확인 · 포함 선택'
+    if (choice === 'exclude') return '미대조 구간을 제외합니다.'
+    if (!unsaved && saved) return '저장한 범위 · ' + usage(first, savedEnd)
+    if (endReceipt) return '결과 끝을 확인했습니다. 사용 범위를 선택하세요.'
+    return '포함하려면 결과 끝 ' + (proof.right - 1) + '번을 먼저 확인하세요.'
+  }
   return (
     <>
       {error ? (
         <Empty title="검수 자료를 열 수 없습니다" icon={<AlertTriangle />}>
           <p>{error}</p>
           <button className="btn" onClick={reload}>
-            다시 추출
+            {locked ? '다시 확인' : '다시 추출'}
           </button>
         </Empty>
       ) : meta ? (
         <ReviewPlayer
-          key={meta.folder}
+          key={hasTail ? [meta.folder, locked, saved?.id, take.status].join('/') : meta.folder}
           subject={subject}
           meta={meta}
           control={controller}
           notes={scores.notes}
           reload={reload}
+          onEndFrame={confirmEnd}
         />
       ) : (
         <div className="empty">
@@ -188,7 +222,10 @@ function Inspection({ subject, changed }: { subject: Subject; changed: () => voi
                 <button
                   className="take-lock"
                   onClick={lock}
-                  disabled={!!busy || !meta || (!locked && (take.status !== 'passed' || unsaved))}
+                  disabled={
+                    !!busy ||
+                    (!locked && (!meta || take.status !== 'passed' || unsaved || (hasTail && !saved)))
+                  }
                 >
                   {locked ? <LockOpen size={14} /> : <Lock size={14} />}
                   {locked ? '잠금 해제' : '확정 잠금'}
@@ -239,7 +276,52 @@ function Inspection({ subject, changed }: { subject: Subject; changed: () => voi
               {meta && !meta.left && take.kind === 'video' && (
                 <p className="p-warn">프리비즈가 연결되지 않아 채택할 수 없습니다.</p>
               )}
+              {stale && <p className="p-warn">검수 자료가 달라졌습니다. 다시 판정하세요.</p>}
             </Group>
+            {meta && hasTail && (
+              <Group
+                title="미대조 구간"
+                extra={
+                  <span>
+                    {meta.count}~{meta.right - 1}번 · {meta.right - meta.count}프레임
+                  </span>
+                }
+              >
+                <div
+                  className="review-tail"
+                  role="group"
+                  aria-label="끝부분 처리"
+                  data-seen={!!endReceipt}
+                  data-choice={choice ?? ''}
+                  data-saved={saved?.choice ?? ''}
+                  data-end={take.status === 'passed' && !stale ? savedEnd : undefined}
+                >
+                  {first > 0 && <small>Kling 4.5 · 앞 12프레임 제외</small>}
+                  {(['exclude', 'include'] as const).map((value) => {
+                    const include = value === 'include'
+                    const end = include ? meta.right : meta.count
+                    const label = include ? '확인 후 포함' : '끝부분 제외'
+                    return (
+                      <button
+                        key={value}
+                        aria-label={label}
+                        data-choice={value}
+                        aria-pressed={(choice ?? (!unsaved && saved?.choice)) === value}
+                        disabled={locked || !!busy || (include && !endReceipt)}
+                        onClick={() => {
+                          controller.current?.pause()
+                          choose(value)
+                        }}
+                      >
+                        <b>{label}</b>
+                        <span>{usage(first, end)}</span>
+                      </button>
+                    )
+                  })}
+                  <p role="status">{rangeStatus(meta)}</p>
+                </div>
+              </Group>
+            )}
             <Group title="화면 평가" extra={<span>5점 기준</span>}>
               {scale.map((k) => (
                 <div key={k} className="score-row" role="group" aria-label={scoreLabels[k]}>
@@ -361,7 +443,10 @@ function Inspection({ subject, changed }: { subject: Subject; changed: () => voi
                       key={k}
                       disabled={k === 'passed' && !canPass}
                       aria-pressed={status === k}
-                      onClick={() => judge(k)}
+                      onClick={() => {
+                        judge(k)
+                        if (k !== 'passed') choose(null)
+                      }}
                     >
                       {verdicts[k]}
                     </button>
@@ -369,6 +454,9 @@ function Inspection({ subject, changed }: { subject: Subject; changed: () => voi
                 </div>
                 {(status === 'needs_edit' || status === 'rejected') && !scores.notes.length && (
                   <p className="p-warn">문제 시각에 메모를 추가하세요.</p>
+                )}
+                {hasTail && status === 'passed' && !tail && (unsaved || !saved) && (
+                  <p className="p-warn">미대조 구간에서 제외 또는 포함을 선택하세요.</p>
                 )}
                 <button
                   className="btn primary btn--primary"
@@ -465,7 +553,11 @@ export default function Review() {
         </button>
       </div>
       {subject ? (
-        <Inspection subject={subject} key={subject.take.id} changed={changed} />
+        <Inspection
+          subject={subject}
+          key={[subject.version.id, subject.take.id, subject.take.hash].join('/')}
+          changed={changed}
+        />
       ) : (
         <>
           <Empty title="이 씬에 등록한 테이크가 없습니다" icon={<Film />}>

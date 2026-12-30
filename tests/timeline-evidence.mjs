@@ -5,7 +5,7 @@ import { readFileSync, realpathSync, statSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import assert from 'node:assert/strict'
 const run = process.argv[2]
-assert.match(run, /^P3-s4[a-z0-9_-]+$/)
+assert.match(run, /^P3-s[45][a-z0-9_-]+$/)
 const root = realpathSync('_검수')
 const base = realpathSync(join(root, '앱-' + run))
 assert.equal(dirname(base), root)

@@ -3,12 +3,24 @@ use super::*;
 mod audio;
 mod evidence;
 mod exchange;
+mod footage;
 mod plan;
 mod player;
 mod render;
 mod voice;
 use plan::Plan;
 pub(super) use plan::{check_edit, validate_body};
+pub(super) fn check_restore(
+    db: &Connection,
+    w: &Workspace,
+    project: &str,
+    body: &Value,
+) -> Res<()> {
+    if !body["timeline"].is_null() {
+        Plan::build(db, w, project, &body["timeline"], true)?;
+    }
+    Ok(())
+}
 pub(crate) use player::protocol;
 use std::os::unix::ffi::OsStrExt;
 pub(crate) use voice::choose_model;
@@ -20,6 +32,27 @@ const TAMPER: &str = "출력 파일이 없거나 발행한 내용과 다릅니�
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Catalog,
+    FootageList,
+    FootageInfo {
+        name: String,
+    },
+    FootageFrame {
+        name: String,
+        hash: String,
+        index: u32,
+    },
+    RegisterFootage {
+        name: String,
+        hash: String,
+        start: u32,
+        end: u32,
+        approved: bool,
+    },
+    Waveform {
+        id: String,
+        start: u32,
+        end: u32,
+    },
     Latest,
     Sounds {
         query: String,
@@ -152,6 +185,10 @@ pub(super) fn available(db: &Connection, w: &Workspace, project: &str) -> Res<Va
     let mut result = latest(db, project)?;
     let entries = result.as_object_mut().ok_or(CHANGED)?;
     if !entries.is_empty() {
+        let doc = storage::doc(db, project, DOC)?;
+        if Plan::build(db, w, project, &doc["value"]["timeline"], false).is_err() {
+            return Ok(json!({}));
+        }
         let root = w.locate(db, Some(project))?;
         let mut invalid = false;
         for key in ["final", "preview", "verify", "exchange", "evidence"] {
@@ -286,6 +323,34 @@ impl Backend {
         use Request::*;
         let p = Some(profile);
         match request {
+            FootageList => {
+                self.production_scope(p, project, |db, w| takes::incoming_files(db, w, project))
+            }
+            FootageInfo { name } => self.camera(app, profile, project, &name, None),
+            FootageFrame { name, hash, index } => self.production_scope(p, project, |db, w| {
+                footage::frame(db, w, project, &name, &hash, index)
+            }),
+            RegisterFootage {
+                name,
+                hash,
+                start,
+                end,
+                approved,
+            } => {
+                if !approved {
+                    return Err("촬영 원본 구간을 직접 확인하세요.".into());
+                }
+                self.camera(app, profile, project, &name, Some((hash, start, end)))
+            }
+            Waveform { id, start, end } => {
+                let source = self.production_scope(p, project, |db, w| {
+                    plan::source(db, w, project, &id, false)
+                })?;
+                if start < source.first || start >= end || end > source.frames {
+                    return Err(DENIED.into());
+                }
+                audio::waveform(app, &source.take.path, start, end)
+            }
             Catalog => self.production_scope(p, project, |db, w| plan::catalog(db, w, project)),
             Latest => self.production_scope(p, project, |db, w| available(db, w, project)),
             Sounds { query } => {
@@ -298,6 +363,17 @@ impl Backend {
                 small,
             } => player::still(self, profile, project, &key, &hash, index, small),
             Frame { id, index, strip } => self.production_scope(p, project, |db, w| {
+                let s = plan::source(db, w, project, &id, false)?;
+                if index < s.first as usize || index >= s.frames as usize {
+                    return Err(DENIED.into());
+                }
+                if s.adapter == "camera" {
+                    return Ok(json!(asset_watcher::preview_at(
+                        &s.take.path,
+                        !strip,
+                        Some(index as u32)
+                    )?));
+                }
                 review::cut_frame(db, w, project, &id, index, strip)
             }),
             Stop => self.production_scope(p, project, |_, _| {
@@ -433,6 +509,7 @@ impl Backend {
                     save_receipt(&tx,project,key,&info)?;
                     let event_info=json!({"file":relative,"stamp":plan.stamp,"rev":rev,"manifest":report,"kind":key,
                         "matched":info["matched"],"movie":info["movie"],"frames":plan.edit.frames(),
+                        "overlayCount":plan.edit.overlays.len(),"independentCues":plan.edit.cues.as_ref().map(Vec::len),
                         "takes":plan.edit.clips.iter().map(|c|json!([c.take,c.start,c.end])).collect::<Vec<_>>()});
                     let summary=if action==Product::Verify && info["matched"]!=true {"대본과 다른 부분 발견".into()} else {format!("{label} 저장")};
                     storage::audit(&tx,project,event,&relative,&summary,&event_info,Some(&digest))?;

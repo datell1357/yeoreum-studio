@@ -23,7 +23,57 @@ pub(super) struct Patch {
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct Cue {
+    pub lang: String,
+    pub start: u32,
+    pub end: u32,
+    pub text: String,
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Overlay {
+    pub take: String,
+    pub at: u32,
+    pub start: u32,
+    pub end: u32,
+    pub x: i32,
+    pub y: i32,
+    pub scale: u32,
+    pub opacity: u32,
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Motion {
+    pub at: u32,
+    pub x: i32,
+    pub y: i32,
+    pub scale: u32,
+    pub rotation: i32,
+    pub opacity: u32,
+    pub speed: u32,
+}
+fn zero(n: &u32) -> bool {
+    *n == 0
+}
+fn placement(x: i32, y: i32, scale: u32, opacity: u32) -> bool {
+    (-100..=100).contains(&x)
+        && (-100..=100).contains(&y)
+        && (10..=300).contains(&scale)
+        && opacity <= 100
+}
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Clip {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub motion: Vec<Motion>,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub fade_in: u32,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub fade_out: u32,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub audio_in: u32,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub audio_out: u32,
     pub take: String,
     pub start: u32,
     pub end: u32,
@@ -44,9 +94,13 @@ impl Clip {
             .chain(self.patches.iter().filter_map(|p| p.sound.as_ref()))
     }
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Edit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cues: Option<Vec<Cue>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlays: Vec<Overlay>,
     pub clips: Vec<Clip>,
     pub aspect: String,
     pub size: u32,
@@ -68,9 +122,9 @@ impl Edit {
     fn validate(&self) -> Res<()> {
         if !matches!(self.aspect.as_str(), "16:9" | "9:16" | "1:1")
             || !matches!(self.size, 480 | 720 | 1080)
-            || self.clips.len() > 64
+            || self.clips.len() > 512
         {
-            return Err("출력 크기와 클립 수를 확인하세요. 최대 64컷입니다.".into());
+            return Err("출력 크기와 클립 수를 확인하세요. 최대 512컷입니다.".into());
         }
         for clip in &self.clips {
             if uuid::Uuid::parse_str(&clip.take).is_err()
@@ -86,6 +140,19 @@ impl Edit {
                     .any(|c| !line(c, 160) || c.contains("-->"))
             {
                 return Err(RANGE.into());
+            }
+            if clip.motion.len() > 32
+                || clip.motion.windows(2).any(|p| p[0].at >= p[1].at)
+                || clip.motion.iter().any(|m| {
+                    m.at >= clip.len()
+                        || !placement(m.x, m.y, m.scale, m.opacity)
+                        || !(-360..=360).contains(&m.rotation)
+                        || !(25..=400).contains(&m.speed)
+                })
+                || clip.fade_in.saturating_add(clip.fade_out) > clip.len()
+                || clip.audio_in.saturating_add(clip.audio_out) > clip.len()
+            {
+                return Err("키프레임과 페이드를 컷 길이 안에서 확인하세요.".into());
             }
             for r in clip.sounds() {
                 if !digest(&r.hash)
@@ -113,6 +180,54 @@ impl Edit {
         }
         if self.frames() > 24 * 3600 {
             return Err("한 타임라인은 60분까지 지원합니다.".into());
+        }
+        let frames = self.frames();
+        if self.overlays.len() > 32 {
+            return Err("겹침 영상은 최대 32개입니다.".into());
+        }
+        let mut layers: Vec<_> = self.overlays.iter().collect();
+        layers.sort_by_key(|c| c.at);
+        let mut stop = 0;
+        for c in layers {
+            if uuid::Uuid::parse_str(&c.take).is_err()
+                || c.at < stop
+                || c.at >= frames
+                || c.end > 14400
+                || c.start >= c.end
+                || c.end - c.start > frames - c.at
+                || !placement(c.x, c.y, c.scale, c.opacity)
+            {
+                return Err("겹침 영상의 구간과 배치를 확인하세요.".into());
+            }
+            stop = c.at + c.end - c.start;
+        }
+        if let Some(cues) = &self.cues {
+            if cues.len() > 4096 {
+                return Err("한 편에 자막은 4,096개까지 지원합니다.".into());
+            }
+            let mut sorted: Vec<_> = cues.iter().collect();
+            sorted.sort_by_key(|c| (&c.lang, c.start));
+            let mut ends = BTreeMap::new();
+            for c in sorted {
+                if !matches!(c.lang.as_str(), "ko" | "en" | "ja")
+                    || c.end > frames
+                    || c.start >= c.end
+                    || c.text.chars().count() > 160
+                    || c.text.contains("-->")
+                    || c.text.split('\n').count() > 2
+                    || c.text
+                        .split('\n')
+                        .any(|l| l.trim().is_empty() || !line(l, 160))
+                {
+                    return Err("자막 언어와 문구, 시작과 끝 프레임을 확인하세요.".into());
+                }
+                if ends
+                    .insert(&c.lang, c.end)
+                    .is_some_and(|prev| prev > c.start)
+                {
+                    return Err("같은 언어의 자막이 겹칩니다.".into());
+                }
+            }
         }
         Ok(())
     }
@@ -169,6 +284,7 @@ pub(super) struct Source {
     pub model: String,
     pub platform: String,
     pub label: String,
+    pub first: u32,
     pub frames: u32,
     pub width: u32,
     pub height: u32,
@@ -177,7 +293,16 @@ pub(super) struct Source {
     pub adapter: String,
     pub proof: String,
 }
-fn source(db: &Connection, w: &Workspace, project: &str, id: &str, verify: bool) -> Res<Source> {
+pub(super) fn source(
+    db: &Connection,
+    w: &Workspace,
+    project: &str,
+    id: &str,
+    verify: bool,
+) -> Res<Source> {
+    if let Some(s) = footage::source(db, w, project, id)? {
+        return Ok(s);
+    }
     let take = takes::Take::get(db, w, project, id)?;
     if take.kind != "video" || !take.locked || take.status != "passed" {
         return Err(LOCK.into());
@@ -189,7 +314,7 @@ fn source(db: &Connection, w: &Workspace, project: &str, id: &str, verify: bool)
         WHERE t.id=?1 AND b.project_id=?2 AND t.file_sha256=t.locked_sha256 AND t.locked_at IS NOT NULL
         AND json_extract(t.qa_scores_json,'$.proof')=json_extract(d.v,'$.proof')
         AND json_extract(d.v,'$.hash')=t.file_sha256 AND t.scene_id=v.scene_id").map_err(msg)?;
-    let s = q
+    let mut s = q
         .query_row(params![id, project], |r| {
             Ok(Source {
                 take,
@@ -201,11 +326,14 @@ fn source(db: &Connection, w: &Workspace, project: &str, id: &str, verify: bool)
                 rel: r.get(5)?,
                 version_no: r.get(6)?,
                 adapter: r.get(7)?,
+                first: 0,
                 frames: r.get(8)?,
                 proof: r.get(9)?,
             })
         })
         .map_err(|_| LOCK)?;
+    s.first = first_frame(&s.model);
+    s.frames = review::allowed_end(db, project, &s.take, s.frames)?;
     if !verify {
         player::verified(&s.take.path, &s.take.hash)?;
     }
@@ -223,18 +351,22 @@ pub(super) fn catalog(db: &Connection, w: &Workspace, project: &str) -> Res<Valu
     let mut q=db.prepare("SELECT t.id FROM takes t JOIN scenes s ON s.id=t.scene_id JOIN blocks b ON b.id=s.block_id
         WHERE b.project_id=? AND t.qa_status='passed' AND t.media_kind='video' AND t.is_locked=1
         ORDER BY b.order_index,s.order_index,t.locked_at DESC,t.rowid DESC").map_err(msg)?;
-    let mut rows = q.query([project]).map_err(msg)?;
+    let mut ids = q
+        .query_map([project], |r| r.get::<_, String>(0))
+        .map_err(msg)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(msg)?;
+    ids.extend(footage::ids(db, project)?);
     let mut list = vec![];
     let mut invalid = 0;
-    while let Some(row) = rows.next().map_err(msg)? {
-        let id: String = row.get(0).map_err(msg)?;
+    for id in ids {
         let Ok(s) = source(db, w, project, &id, false) else {
             invalid += 1;
             continue;
         };
         list.push(
             json!({"id":id,"scene":s.take.scene,"label":s.label,"model":s.model,"code":s.take.code,
-            "version":s.version_no,"first":first_frame(&s.model),"frames":s.frames,
+            "version":s.version_no,"first":s.first,"camera":s.adapter=="camera","frames":s.frames,
             "width":s.width,"height":s.height,"proof":s.proof,"speech":s.take.report["speech"]}),
         );
     }
@@ -272,29 +404,48 @@ impl Plan {
         }
         Ok(plan)
     }
-    fn build(db: &Connection, w: &Workspace, project: &str, v: &Value, verify: bool) -> Res<Self> {
+    pub(in crate::production) fn build(
+        db: &Connection,
+        w: &Workspace,
+        project: &str,
+        v: &Value,
+        verify: bool,
+    ) -> Res<Self> {
         let edit = parse(v)?;
         let mut sources = BTreeMap::new();
         let mut sounds = BTreeMap::new();
-        for c in &edit.clips {
-            if !sources.contains_key(&c.take) {
-                sources.insert(c.take.clone(), source(db, w, project, &c.take, verify)?);
+        for (id, start, end) in edit
+            .clips
+            .iter()
+            .map(|c| (&c.take, c.start, c.end))
+            .chain(edit.overlays.iter().map(|c| (&c.take, c.start, c.end)))
+        {
+            if !sources.contains_key(id) {
+                sources.insert(id.clone(), source(db, w, project, id, verify)?);
             }
-            let s = &sources[&c.take];
-            if c.start < first_frame(&s.model) {
+            let s = &sources[id];
+            if s.adapter == "camera" && (start < s.first || end > s.frames) {
+                return Err(
+                    "촬영 원본의 확인 범위를 벗어났습니다. 06에서 구간을 확인하세요.".into(),
+                );
+            }
+            if start < s.first {
                 return Err("Kling 4.5 영상은 앞 12프레임을 제외하세요.".into());
             }
-            if c.end > s.frames {
-                return Err(RANGE.into());
+            if end > s.frames {
+                return Err(format!(
+                    "확인한 끝 {}프레임을 넘습니다. 05에서 끝부분을 확인하거나 06에서 줄이세요.",
+                    s.frames
+                ));
             }
             if draft::is_seedance(&s.model) && edit.size > 480 {
                 return Err("이 모델은 480p 초안으로만 출력할 수 있습니다.".into());
             }
+        }
+        for c in &edit.clips {
             for a in c.sounds() {
                 let path = asset_watcher::asset_path(db, &w.profile, &a.rel).map_err(|_| SOUND)?;
-                if file_hash(&path)? != a.hash {
-                    return Err(SOUND.into());
-                }
+                player::verified(&path, &a.hash).map_err(|_| SOUND)?;
                 sounds.insert(a.rel.clone(), path);
             }
         }
@@ -312,6 +463,9 @@ impl Plan {
             sources,
             sounds,
         })
+    }
+    pub fn provenance(&self) -> Vec<Value> {
+        self.sources.values().map(|s|json!({"take":s.take.id,"file":s.rel,"route":s.adapter,"sha256":s.take.hash,"proof":s.proof,"first":s.first,"end":s.frames})).collect()
     }
     pub fn lines(&self) -> String {
         self.edit
@@ -332,14 +486,38 @@ impl Plan {
         let mut notes = std::collections::BTreeSet::new();
         let board = storage::doc(db, project, DOC)?;
         let layout = draft::board_for(&board["value"])?;
-        for clip in &self.edit.clips {
-            let s = &self.sources[&clip.take];
-            let mut args = vec![clip.script.as_str()];
-            args.extend(clip.captions.iter().map(String::as_str));
-            args.extend(clip.patches.iter().map(|p| p.reading.as_str()));
-            let mut assets: Vec<_> = clip.sounds().map(|a| a.rel.clone()).collect();
+        let mut offset = 0;
+        let mut seen = std::collections::BTreeSet::new();
+        let primary = self.edit.clips.iter().map(|c| (&c.take, c.len(), Some(c)));
+        let secondary = self
+            .edit
+            .overlays
+            .iter()
+            .map(|v| (&v.take, v.end - v.start, None));
+        for (id, length, clip) in primary.chain(secondary) {
+            let s = &self.sources[id];
+            let mut args = vec![];
+            let mut assets = vec![];
+            if let Some(clip) = clip {
+                args.push(clip.script.as_str());
+                if let Some(cues) = &self.edit.cues {
+                    args.extend(
+                        cues.iter()
+                            .filter(|c| c.start < offset + clip.len() && c.end > offset)
+                            .map(|c| c.text.as_str()),
+                    );
+                } else {
+                    args.extend(clip.captions.iter().map(String::as_str));
+                }
+                offset += clip.len();
+                args.extend(clip.patches.iter().map(|p| p.reading.as_str()));
+                assets.extend(clip.sounds().map(|a| a.rel.clone()));
+            }
             for r in items(&s.take.refs)? {
                 assets.push(string(&r["rel"])?.to_string())
+            }
+            if !seen.insert((id, length, args.clone(), assets.clone())) {
+                continue;
             }
             let input = gate::Input {
                 step: 6,
@@ -349,9 +527,9 @@ impl Plan {
                 genre: w.project(project)?.genre.clone(),
                 adapter: "local".into(),
                 assets,
-                options: json!({"has_audit":true,"resolution":self.edit.size,"segment_duration_sec":clip.len() as f64/24.}),
+                options: json!({"has_audit":true,"resolution":self.edit.size,"segment_duration_sec":length as f64/24.}),
                 board: Some(serde_json::from_value(layout.clone()).map_err(msg)?),
-                cuts: vec![clip.len() as f64 / 24.],
+                cuts: vec![length as f64 / 24.],
                 silence: gaps.to_vec(),
                 ..Default::default()
             };
@@ -402,6 +580,19 @@ mod tests {
         for model in ["Kling 4.51", "Kling 4.0", "4.5", "kling 14.5", "other"] {
             assert_eq!(first_frame(model), 0)
         }
+    }
+    #[test]
+    fn time_ranges_are_independent_and_bounded() {
+        let c = json!({"take":uid(),"start":0,"end":144,"volume":100,"script":"","captions":["","",""],"level":100,"patches":[]});
+        let mut v = json!({"clips":vec![c.clone();300],"size":480,"aspect":"16:9","burn":true,"cues":[{"lang":"ko","start":140,"end":160,"text":"한 구절만"},{"lang":"ja","start":140,"end":160,"text":"一行"}]});
+        assert_eq!(parse(&v).unwrap().frames(), 43200);
+        v["cues"][1]["lang"] = json!("ko");
+        assert!(parse(&v).is_err());
+        v["cues"] = json!([]);
+        v["clips"][0]["audioIn"] = json!(145);
+        assert!(parse(&v).is_err());
+        v["clips"] = json!(vec![c; 513]);
+        assert!(parse(&v).is_err());
     }
     #[test]
     fn patch_commands_and_overlap_rejected() {

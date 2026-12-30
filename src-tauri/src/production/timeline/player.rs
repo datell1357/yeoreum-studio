@@ -68,6 +68,9 @@ fn checked(
     }
     let path = backend.production_scope(Some(profile), project, |db, w| {
         let data = latest(db, project)?;
+        // Recheck the approved interval even for a previously issued 0.4 movie URL.
+        let doc = storage::doc(db, project, DOC)?;
+        Plan::build(db, w, project, &doc["value"]["timeline"], false)?;
         let rel = string(&data[key]["file"])?;
         if let Some(index) = frame {
             if index as u64 >= data[key]["frames"].as_u64().ok_or(DENIED)? {

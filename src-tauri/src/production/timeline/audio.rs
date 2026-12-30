@@ -140,32 +140,89 @@ fn offset(stream: &Value) -> f64 {
         .filter(|s| s.is_finite())
         .unwrap_or_default()
 }
+// Align timestamps once. The waveform and both exports must use the same source samples.
+fn original(ctx: &Job, source: &Path, start: u32, end: u32) -> Res<Vec<i16>> {
+    let mut base = vec![0i16; samples(end - start)];
+    let info = ctx.probe(source, false)?;
+    let streams = items(&info["streams"])?;
+    if let Some(track) = streams.iter().find(|s| s["codec_type"] == "audio") {
+        let video = streams
+            .iter()
+            .find(|s| s["codec_type"] == "video")
+            .ok_or(BAD)?;
+        let delta = offset(track) - offset(video);
+        if delta.abs() > 600. {
+            return Err(BAD.into());
+        }
+        let from = samples(start) as i64 - (delta * RATE as f64).round() as i64 * 2;
+        let skip = from.max(0) as usize;
+        let pad = (-from).max(0) as usize;
+        let data = decode(ctx, source, end + (-delta).max(0.).ceil() as u32 * 24)?;
+        for (target, d) in base.iter_mut().skip(pad).zip(data.into_iter().skip(skip)) {
+            *target = d
+        }
+    }
+    Ok(base)
+}
+pub(super) fn waveform(app: &AppHandle, source: &Path, start: u32, end: u32) -> Res<Value> {
+    let dir = tempfile::tempdir().map_err(msg)?;
+    let ctx = Job {
+        app,
+        dir: dir.path(),
+        stop: &std::sync::atomic::AtomicBool::new(false),
+    };
+    let samples = original(&ctx, source, start, end)?;
+    let peaks: Vec<_> = (0..96)
+        .map(|i| {
+            samples[i * samples.len() / 96..(i + 1) * samples.len() / 96]
+                .iter()
+                .map(|v| v.unsigned_abs())
+                .max()
+                .unwrap_or_default() as f64
+                / 32768.
+        })
+        .collect();
+    Ok(json!({"silent":peaks.iter().all(|&v|v==0.),"peaks":peaks}))
+}
+fn fades(data: &mut [i16], in_frames: u32, out_frames: u32) {
+    for (n, len) in [samples(in_frames), samples(out_frames)]
+        .into_iter()
+        .enumerate()
+    {
+        if len == 0 {
+            continue;
+        }
+        let offset = if n == 0 { 0 } else { data.len() - len };
+        for (i, pair) in data[offset..offset + len]
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let weight = if n == 0 { i } else { len / 2 - i - 1 };
+            for s in pair {
+                *s = (*s as i64 * weight as i64 / (len / 2 - 1) as i64) as i16
+            }
+        }
+    }
+}
 pub(super) fn mix(ctx: &Job, plan: &Plan, dest: &Path) -> Res<Vec<f64>> {
     let raw = ctx.dir.join("mix.pcm");
     let mut file = std::io::BufWriter::new(std::fs::File::create_new(&raw).map_err(msg)?);
     let mut meter = Silence::default();
+    let mut previous = None;
     for c in &plan.edit.clips {
         ctx.check()?;
         let mut mix = vec![0i16; samples(c.len())];
         let source = &plan.sources[&c.take].take.path;
         if c.volume > 0 {
-            let info = ctx.probe(source, false)?;
-            let streams = items(&info["streams"])?;
-            if let Some(track) = streams.iter().find(|s| s["codec_type"] == "audio") {
-                let video = streams
-                    .iter()
-                    .find(|s| s["codec_type"] == "video")
-                    .ok_or(BAD)?;
-                let delta = offset(track) - offset(video);
-                if delta.abs() > 600. {
-                    return Err(BAD.into());
-                }
-                let from = samples(c.start) as i64 - (delta * RATE as f64).round() as i64 * 2;
-                let skip = from.max(0) as usize;
-                let pad = (-from).max(0) as usize;
-                let data = decode(ctx, source, c.end + (-delta).max(0.).ceil() as u32 * 24)?;
-                for (target, d) in mix.iter_mut().skip(pad).zip(data.into_iter().skip(skip)) {
-                    *target = sum(d, c.volume, 0, 0)
+            let key = (&c.take, c.start, c.end);
+            if !matches!(&previous,Some((k,_)) if *k==key) {
+                previous = Some((key, original(ctx, source, c.start, c.end)?));
+            }
+            if let Some((_, data)) = &previous {
+                for (to, &v) in mix.iter_mut().zip(data) {
+                    *to = sum(v, c.volume, 0, 0)
                 }
             }
         }
@@ -182,6 +239,7 @@ pub(super) fn mix(ctx: &Job, plan: &Plan, dest: &Path) -> Res<Vec<f64>> {
                 *target = sum(*target, 100, d, c.level)
             }
         }
+        fades(&mut mix, c.audio_in, c.audio_out);
         meter.append(&mix);
         for v in mix {
             file.write_all(&v.to_le_bytes()).map_err(msg)?
@@ -215,6 +273,15 @@ pub(super) fn mix(ctx: &Job, plan: &Plan, dest: &Path) -> Res<Vec<f64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stereo_fades() {
+        let mut v = vec![30000i16; samples(3)];
+        fades(&mut v, 1, 1);
+        assert_eq!(v[0], 0);
+        assert_eq!(v[v.len() - 1], 0);
+        assert_eq!(v[FRAME], 30000);
+        assert!(v.as_chunks::<2>().0.iter().all(|c| c[0] == c[1]));
+    }
     #[test]
     fn exact_sample_edges_and_bridged_silence() {
         let mut data = vec![31; samples(10)];

@@ -3,6 +3,7 @@ import type { Query } from './session.ts'
 
 export type Speech = { script: string; reading: string }
 export type Source = {
+  camera?: boolean
   id: string
   scene: string
   label: string
@@ -19,7 +20,23 @@ export type Source = {
 export type Catalog = { list: Source[]; invalid: number; voice: { installed: boolean; model: string | null } }
 export type Sound = { rel: string; hash: string }
 export type Patch = { start: number; end: number; word: string; reading: string; sound: Sound | null }
+export type Cue = { lang: 'ko' | 'en' | 'ja'; start: number; end: number; text: string }
+export type Motion = {
+  at: number
+  x: number
+  y: number
+  scale: number
+  rotation: number
+  opacity: number
+  speed: number
+}
+export type Overlay = Omit<Motion, 'speed' | 'rotation'> & { take: string; start: number; end: number }
 export type Clip = {
+  motion?: Motion[]
+  fadeIn?: number
+  fadeOut?: number
+  audioIn?: number
+  audioOut?: number
   take: string
   start: number
   end: number
@@ -30,7 +47,14 @@ export type Clip = {
   level: number
   patches: Patch[]
 }
-export type Assembly = { aspect: Aspect; size: 480 | 720 | 1080; burn: boolean; clips: Clip[] }
+export type Assembly = {
+  aspect: Aspect
+  size: 480 | 720 | 1080
+  burn: boolean
+  clips: Clip[]
+  cues?: Cue[]
+  overlays?: Overlay[]
+}
 export type Receipt = {
   file: string
   hash: string
@@ -96,7 +120,7 @@ export function assemble(list: Source[]) {
   const seen = new Set<string>()
   return list
     .filter((s) => {
-      if (seen.has(s.scene) || !playable(s)) return false
+      if (s.camera || seen.has(s.scene) || !playable(s)) return false
       seen.add(s.scene)
       return true
     })
@@ -181,4 +205,60 @@ export function readingOf(line: string) {
     있는: '인는',
   }
   return line.normalize('NFC').replace(new RegExp(Object.keys(samples).join('|'), 'gu'), (v) => samples[v])
+}
+
+export function editProblem(edit: Assembly) {
+  const { frames } = spans(edit.clips)
+  if (edit.clips.length > 512 || frames > 86400) return '타임라인은 512컷, 60분까지 편집할 수 있습니다.'
+  if (edit.cues?.some((c) => c.end > frames))
+    return '영상보다 뒤에 남는 자막이 있습니다. 자막 구간을 먼저 조정하세요.'
+  if (edit.overlays?.some((c) => c.at + c.end - c.start > frames)) return '겹침 영상의 끝을 먼저 줄여 주세요.'
+  for (const clip of edit.clips) {
+    const length = clip.end - clip.start
+    if (length <= 0 || clip.patches.some((p) => p.start < clip.start || p.end > clip.end))
+      return '트림과 음성 교체 구간을 확인하세요.'
+    if (clip.motion?.some((m) => m.at >= length)) return '컷 범위 밖에 남는 키프레임을 먼저 옮겨 주세요.'
+    if (
+      (clip.fadeIn ?? 0) + (clip.fadeOut ?? 0) > length ||
+      (clip.audioIn ?? 0) + (clip.audioOut ?? 0) > length
+    )
+      return '영상과 소리의 페이드 길이를 먼저 줄여 주세요.'
+  }
+  return ''
+}
+
+// A split leaves absolute captions and overlay positions untouched. Source intervals stay half-open.
+export function splitAt(edit: Assembly, frame: number) {
+  const hit = point(spans(edit.clips).entries, frame)
+  if (!hit || hit.frame !== frame || frame === hit.start || !Number.isInteger(frame))
+    throw Error('컷 경계 안으로 재생 위치를 옮기세요.')
+  if (edit.clips.length >= 512) throw Error('한 편에 최대 512컷을 사용할 수 있습니다.')
+  const { clip, source } = hit
+  if (clip.sound || clip.motion?.length)
+    throw Error('소리를 추가하거나 키프레임을 지정하기 전에 컷을 나누세요.')
+  if (
+    clip.patches.some((p) => p.start < source && p.end > source) ||
+    (clip.patches.some((p) => p.start < source) && clip.patches.some((p) => p.start >= source))
+  )
+    throw Error('교체한 발음이 한쪽에 남도록 위치를 옮기세요.')
+  if (
+    Math.max(clip.fadeIn ?? 0, clip.audioIn ?? 0) > source - clip.start ||
+    Math.max(clip.fadeOut ?? 0, clip.audioOut ?? 0) > clip.end - source
+  )
+    throw Error('페이드 구간 밖에서 나누세요.')
+  const right = structuredClone(clip)
+  right.start = source
+  clip.end = source
+  delete clip.fadeOut
+  delete clip.audioOut
+  delete right.fadeIn
+  delete right.audioIn
+  if (clip.patches.some((p) => p.start >= source)) {
+    clip.patches = []
+    clip.script = ''
+  } else {
+    right.patches = []
+    right.script = ''
+  }
+  edit.clips.splice(hit.index + 1, 0, right)
 }

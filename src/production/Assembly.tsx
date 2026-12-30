@@ -24,6 +24,8 @@ import { pad, stamp, secs } from './production'
 import { advance } from './frames'
 import { useSession } from './session'
 import {
+  splitAt,
+  editProblem,
   anchoredFrame,
   assemble,
   draftOnly,
@@ -42,10 +44,13 @@ import {
 } from './timeline'
 import { AssemblyPanel, type Panel } from './AssemblyPanel'
 import { Picture, Tracks, RenderedStill } from './Tracks'
+import { CameraSource } from './CameraSource'
 import './assembly.css'
 
 const references = (s: Source) =>
-  s.label + ' · ' + s.code + ' · v' + pad(s.version) + (s.first ? ' · 앞 0.5초 제외' : '')
+  s.camera
+    ? s.label + ' · 촬영 원본 ' + s.first + '~' + s.frames + ' f'
+    : s.label + ' · ' + s.code + ' · v' + pad(s.version) + (s.first ? ' · 앞 0.5초 제외' : '')
 const bounded = (frame: number, frames: number) => Math.max(0, Math.min(frame, frames - 1))
 
 export default function Assembly() {
@@ -88,7 +93,13 @@ export default function Assembly() {
   const sources = useMemo(() => new Map(catalog?.list.map((s) => [s.id, s])), [catalog])
   const source = hit && sources.get(hit.clip.take)
   const selected = sources.get(chosen) ?? catalog?.list.find(playable)
-  const movie = mode === 'source' ? undefined : delivery[mode]
+  const outside =
+    catalog &&
+    [...assembly.clips, ...(assembly.overlays ?? [])].some((c) => {
+      const s = sources.get(c.take)
+      return !s || c.start < s.first || c.end > s.frames
+    })
+  const movie = outside || mode === 'source' ? undefined : delivery[mode]
   const url = movie
     ? 'studio-video://localhost/' + state.profile.id + '/' + active!.id + '/' + mode + '/' + movie.hash
     : ''
@@ -172,6 +183,20 @@ export default function Assembly() {
         (e.target instanceof Element && e.target.closest('textarea,input,select,[contenteditable=true]'))
       )
         return
+      if (e.code === 'KeyS' && !e.repeat) {
+        e.preventDefault()
+        split()
+      }
+      if (hit && (e.code === 'BracketLeft' || e.code === 'BracketRight')) {
+        e.preventDefault()
+        seek(
+          e.code === 'BracketLeft'
+            ? frame === hit.start
+              ? (entries[hit.index - 1]?.start ?? 0)
+              : hit.start
+            : hit.end
+        )
+      }
       if (e.code === 'Space' && !e.repeat) {
         e.preventDefault()
         toggle()
@@ -184,28 +209,49 @@ export default function Assembly() {
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
   })
+  function split() {
+    if (change((v) => splitAt(v, frame))) head(frame)
+  }
   function change(builder: (v: Edit) => void, group = '') {
     if (busy) return
     const next = structuredClone(assembly)
-    builder(next)
-    const layout = spans(next.clips)
-    if (next.clips.length > 64 || layout.frames > 86400) {
-      notice('타임라인은 64컷, 60분까지 편집할 수 있습니다.', true)
+    try {
+      builder(next)
+    } catch (e) {
+      notice(errorText(e), true)
       return
     }
-    if (next.clips.some((c) => draftOnly(sources.get(c.take)?.model ?? ''))) next.size = 480
+    const layout = spans(next.clips)
+    const warning = editProblem(next)
+    if (warning) {
+      notice(warning, true)
+      return
+    }
+    if ([...next.clips, ...(next.overlays ?? [])].some((c) => draftOnly(sources.get(c.take)?.model ?? '')))
+      next.size = 480
     pause()
     view('source')
     edit((_, p) => {
       p.timeline = next
     }, group)
     head(anchoredFrame(hit, layout.entries))
+    return true
   }
   function add(all: boolean) {
     if (!catalog || !selected) return
     const next = all ? assemble(catalog.list) : [makeClip(selected)]
     const apply = () => {
-      change((v) => (v.clips = all ? next : [...v.clips, ...next]))
+      if (
+        !next.length ||
+        !change((v) => {
+          if (all) {
+            delete v.overlays
+            delete v.cues
+          }
+          v.clips = all ? next : [...v.clips, ...next]
+        })
+      )
+        return
       head(all ? 0 : frames)
       panelOpen('편집')
     }
@@ -216,7 +262,7 @@ export default function Assembly() {
         note:
           '각 씬에서 가장 최근에 잠근 영상으로 ' +
           next.length +
-          '컷을 조립합니다. 현재 트림, 소리와 자막은 초기화됩니다. 실행 취소로 되돌릴 수 있습니다.',
+          '컷을 조립합니다. 기존 트림, 소리, 효과, 겹침 영상과 자막을 초기화합니다. 실행 취소로 되돌릴 수 있습니다.',
         action: '다시 조립',
         run: apply,
       })
@@ -227,9 +273,12 @@ export default function Assembly() {
     const clips = assembly.clips.slice()
     const c = operation === 'copy' ? structuredClone(clips[from]) : clips.splice(from, 1)[0]
     if (operation !== 'remove') clips.splice(to, 0, c)
-    change((v) => {
-      v.clips = clips
-    })
+    if (
+      !change((v) => {
+        v.clips = clips
+      })
+    )
+      return
     head(spans(clips).entries[Math.min(to, clips.length - 1)]?.start ?? 0)
   }
   function replace(s: Source) {
@@ -237,10 +286,12 @@ export default function Assembly() {
     modal({
       kind: 'confirm',
       title: pad(hit.index + 1) + '번 컷을 교체할까요?',
-      note: references(s) + '\n이 컷의 트림, 소리와 자막도 새 테이크 기준으로 바뀝니다.',
+      note:
+        references(s) +
+        '\n이 컷의 트림, 효과, 소리와 컷 자막을 초기화합니다. 독립 자막과 겹침 영상의 시각은 유지합니다.',
       action: '테이크 교체',
       run: () => {
-        change((v) => (v.clips[hit.index] = makeClip(s)))
+        if (!change((v) => (v.clips[hit.index] = makeClip(s)))) return
         head(hit.start)
       },
     })
@@ -248,6 +299,10 @@ export default function Assembly() {
   function produce(key: Product, autoplay = false) {
     if (!frames || busy) return
     pause()
+    if (outside) {
+      problem('원본이나 확인 범위를 벗어난 컷이 있습니다. 05에서 확인하거나 06에서 구간을 줄이세요.')
+      return
+    }
     mark(key)
     problem('')
     void job(actions[key] + ' 처리 중', async () => {
@@ -264,7 +319,6 @@ export default function Assembly() {
           view(key)
           setPlayError('')
           auto.current = autoplay
-          if (!autoplay) head(0)
         }
         if (key !== 'preview') panelOpen('출력')
         notice(
@@ -317,17 +371,32 @@ export default function Assembly() {
             </option>
           ))}
         </select>
+        <CameraSource
+          disabled={!!busy || entries.length >= 512}
+          add={(c, s) => {
+            setCatalog(c)
+            choose(s.id)
+            if (change((v) => v.clips.push(makeClip(s)))) {
+              head(frames)
+              panelOpen('편집')
+            }
+          }}
+        />
         <IconButton label="확정 영상 새로고침" disabled={!!busy} onClick={() => refresh((v) => v + 1)}>
           <RefreshCw />
         </IconButton>
         <button
           className="btn"
-          disabled={!!busy || !selected || entries.length >= 64}
+          disabled={!!busy || !selected || entries.length >= 512}
           onClick={() => add(false)}
         >
           <Plus size={15} />컷 추가
         </button>
-        <button className="btn" disabled={!!busy || !selected} onClick={() => add(true)}>
+        <button
+          className="btn"
+          disabled={!!busy || !catalog?.list.some((s) => !s.camera && playable(s))}
+          onClick={() => add(true)}
+        >
           <Layers3 size={15} />씬 순서로 조립
         </button>
         <span className="p-end" />
@@ -348,9 +417,10 @@ export default function Assembly() {
           </button>
         )}
       </div>
-      {failure || catalog?.invalid || catalog?.list.some((v) => !playable(v)) ? (
+      {failure || outside || catalog?.invalid || catalog?.list.some((v) => !playable(v)) ? (
         <div className="assembly-alert" role="alert">
           {failure ||
+            (outside && '확인 범위를 벗어난 영상입니다. 05에서 확인하거나 원본 트림을 줄여 주세요.') ||
             (catalog?.invalid
               ? '원본이나 판정 기록을 확인할 수 없는 테이크 ' + catalog.invalid + '개를 제외했습니다.'
               : '참조 12프레임 뒤에 영상이 없는 테이크를 제외했습니다.')}
@@ -369,9 +439,13 @@ export default function Assembly() {
           <p>
             {selected
               ? '위에서 컷 하나를 추가하거나 씬마다 최근 확정한 영상을 한 번에 조립할 수 있습니다.'
-              : '05 검수에서 영상을 채택하고 잠그면 이곳에 표시됩니다.'}
+              : '촬영 원본을 불러오거나 05 검수에서 영상을 채택하고 잠그세요.'}
           </p>
-          {selected ? (
+          {selected?.camera ? (
+            <button className="btn primary" onClick={() => add(false)}>
+              촬영 원본 추가
+            </button>
+          ) : selected ? (
             <button className="btn primary" onClick={() => add(true)}>
               확정 영상 {assemble(catalog!.list).length}컷 조립
             </button>
@@ -389,7 +463,11 @@ export default function Assembly() {
                 {pad(hit.index + 1)} / {pad(entries.length)}
               </span>
               <span className="truncate">{source?.label ?? '원본 확인'}</span>
-              {source?.first ? <small>앞 0.5초 제외</small> : null}
+              {source?.camera ? (
+                <small>촬영 원본</small>
+              ) : source?.first ? (
+                <small>앞 0.5초 제외</small>
+              ) : null}
               <span className="p-end" />
               {assembly.aspect === '9:16' && (
                 <button aria-pressed={guide} onClick={() => toggleGuide(!guide)}>
@@ -402,14 +480,14 @@ export default function Assembly() {
                   원본
                 </button>
                 <button
-                  disabled={!delivery.preview}
+                  disabled={outside || !delivery.preview}
                   onClick={() => monitor('preview')}
                   aria-pressed={!!movie && mode === 'preview'}
                 >
                   가편집
                 </button>
                 <button
-                  disabled={!delivery.final}
+                  disabled={outside || !delivery.final}
                   onClick={() => monitor('final')}
                   aria-pressed={!!movie && mode === 'final'}
                 >
@@ -562,7 +640,7 @@ export default function Assembly() {
         catalog &&
         createPortal(
           <AssemblyPanel
-            {...{ catalog, assembly, hit, source, panel, change, move, replace, produce, seek }}
+            {...{ catalog, assembly, hit, source, panel, change, split, move, replace, produce, seek }}
             setPanel={tab}
           />,
           reviewDock

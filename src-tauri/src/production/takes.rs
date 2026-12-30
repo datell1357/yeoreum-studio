@@ -1,5 +1,8 @@
 //! A take is always resolved through the selected project's signed prompt version.
 use super::*;
+#[cfg(test)]
+#[path = "review_tests.rs"]
+mod review_tests;
 const CHANGED_FILE: &str = "테이크 파일이 변경됐습니다. 원본을 확인하세요.";
 const LOCKED: &str = "확정 테이크입니다. 잠금을 직접 해제하거나 새 판을 만드세요.";
 
@@ -33,17 +36,23 @@ pub enum Request {
         status: String,
         failure: Option<String>,
         refund: Option<String>,
+        tail: Option<review::Tail>,
     },
-    Lock {
-        id: String,
-        locked: bool,
-        hash: String,
-        approved: bool,
-    },
+    Lock(LockChange),
     Queue,
     Decide {
         changes: Vec<feedback::Decision>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LockChange {
+    id: String,
+    locked: bool,
+    hash: String,
+    approved: bool,
+    review: Option<String>,
 }
 
 pub(super) struct Take {
@@ -67,7 +76,7 @@ pub(super) fn report(db: &Connection, project: &str, version: &str) -> Res<Value
 }
 impl Take {
     pub fn get(db: &Connection, w: &Workspace, project: &str, id: &str) -> Res<Self> {
-        let mut q=db.prepare("SELECT t.scene_id,t.prompt_version_id,t.take_code,t.media_kind,t.file_rel_path,t.file_sha256,t.qa_status,t.is_locked,t.resolution_tier,v.ref_snapshot_json,v.preflight_report_json FROM takes t JOIN prompt_versions v ON v.id=t.prompt_version_id JOIN scenes s ON t.scene_id=s.id JOIN blocks b ON b.id=s.block_id WHERE b.project_id=? AND t.id=?").map_err(msg)?;
+        let mut q=db.prepare("SELECT t.scene_id,t.prompt_version_id,t.take_code,t.media_kind,t.file_rel_path,t.file_sha256,t.qa_status,t.is_locked,t.resolution_tier,v.ref_snapshot_json,v.preflight_report_json FROM takes t JOIN prompt_versions v ON v.id=t.prompt_version_id AND v.scene_id=t.scene_id JOIN scenes s ON t.scene_id=s.id JOIN blocks b ON b.id=s.block_id WHERE b.project_id=? AND t.id=?").map_err(msg)?;
         let mut rows = q.query(params![project, id]).map_err(msg)?;
         let r = rows
             .next()
@@ -111,13 +120,20 @@ impl Take {
         project: &str,
     ) -> Res<Option<(PathBuf, String)>> {
         self.verify()?;
-        versions::snapshot(db, w, project, &self.version)?;
+        let snapshot = versions::snapshot(db, w, project, &self.version)?;
+        if snapshot["id"] != self.scene || snapshot["refs"] != self.refs {
+            return Err(CHANGED.into());
+        }
         draft::approved(db, &w.profile, &json!({"refs":self.refs}))?;
         let preview = &self.report["preview"];
         if self.kind == "image" || preview.is_null() {
             return Ok(None);
         }
-        let path = resolve(&w.locate(db, Some(project))?, string(&preview["file"])?)?;
+        let rel = string(&preview["file"])?;
+        if !rel.starts_with(&format!("{}/", ws::SLOTS[2])) {
+            return Err(DENIED.into());
+        }
+        let path = resolve(&w.locate(db, Some(project))?, rel)?;
         let hash = string(&preview["digest"])?;
         if preview["scene"] != self.scene || file_hash(&path)? != hash {
             return Err("발행 당시 프리비즈가 변경됐습니다.".into());
@@ -161,38 +177,33 @@ pub(super) fn lineage(
     t.verify()?;
     Ok((kind, Some(t)))
 }
-fn lock(
-    db: &mut Connection,
-    w: &Workspace,
-    project: &str,
-    t: &Take,
-    locked: bool,
-    hash: &str,
-    approved: bool,
-) -> Res<()> {
-    if !approved || t.locked == locked || t.hash != hash {
-        return Err("해당 테이크와 잠금 변경을 직접 확인하세요.".into());
-    }
-    if locked {
-        if t.status != "passed" {
-            return Err("검수에서 채택한 테이크만 확정할 수 있습니다.".into());
-        }
-        review::validate_record(db, w, project, t)?;
-    }
-    t.verify()?;
+fn lock(db: &mut Connection, w: &Workspace, project: &str, change: &LockChange) -> Res<()> {
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(msg)?;
+    let t = Take::get(&tx, w, project, &change.id)?;
+    let locked = change.locked;
+    let hash = change.hash.as_str();
+    if !change.approved || t.locked == locked || t.hash != hash {
+        return Err("해당 테이크와 잠금 변경을 직접 확인하세요.".into());
+    }
+    if locked && t.status != "passed" {
+        return Err("검수에서 채택한 테이크만 확정할 수 있습니다.".into());
+    }
+    let mut receipt = json!({"unlock":!locked,"code":t.code});
     let at = if locked {
+        receipt["approval"] = review::lock_approval(&tx, w, project, &t, change.review.as_deref())?;
         now()
     } else {
+        t.verify()?;
         tx.query_row(
-            "SELECT locked_at FROM takes WHERE id=? AND is_locked=1",
-            [&t.id],
+            "SELECT locked_at FROM takes WHERE id=? AND is_locked=1 AND locked_sha256=?",
+            params![t.id, hash],
             |r| r.get::<_, i64>(0),
         )
         .map_err(msg)?
     };
+    receipt["at"] = json!(at);
     storage::audit(
         &tx,
         project,
@@ -203,7 +214,7 @@ fn lock(
         } else {
             "확정본 잠금 해제"
         },
-        &json!({"unlock":!locked,"at":at,"code":t.code}),
+        &receipt,
         Some(&t.hash),
     )?;
     let n=tx.execute("UPDATE takes SET is_locked=?,locked_sha256=?,locked_at=? WHERE id=? AND is_locked=? AND file_sha256=? AND qa_status=?",params![locked,locked.then_some(hash),locked.then_some(at),t.id,!locked,hash,t.status]).map_err(msg)?;
@@ -232,6 +243,13 @@ pub(crate) fn integrity(db: &mut Connection, w: &Workspace, project: &str, id: &
     let proof = resolve(&work, string(&meta["folder"])?)?;
     let record:String=db.query_row("SELECT json_extract(payload_json,'$.file') FROM audit_events WHERE event_type='take_reviewed' AND target_id=? ORDER BY id DESC LIMIT 1",[id],|r|r.get(0)).map_err(msg)?;
     let mut rejected = vec![];
+    let change = LockChange {
+        id: t.id.clone(),
+        locked: true,
+        hash: t.hash.clone(),
+        approved: true,
+        review: None,
+    };
     for (label, path) in [
         ("원본", t.path.clone()),
         ("원문", resolve(&work, string(&t.report["file"])?)?),
@@ -250,7 +268,7 @@ pub(crate) fn integrity(db: &mut Connection, w: &Workspace, project: &str, id: &
             .map_err(msg)?;
         let length = file.metadata().map_err(msg)?.len();
         file.write_all(b" ").map_err(msg)?;
-        let result = lock(db, w, project, &t, true, &t.hash, true);
+        let result = lock(db, w, project, &change);
         file.set_len(length).map_err(msg)?;
         if file_hash(&path)? != before || result.is_ok() || storage::locked(db, id)? {
             return Err(CHANGED.into());
@@ -258,7 +276,7 @@ pub(crate) fn integrity(db: &mut Connection, w: &Workspace, project: &str, id: &
         review::validate_record(db, w, project, &t)?;
         rejected.push(label);
     }
-    lock(db, w, project, &t, true, &t.hash, true)?;
+    lock(db, w, project, &change)?;
     for sql in [
         "UPDATE takes SET file_rel_path='other' WHERE id=?",
         "UPDATE takes SET is_locked=0, locked_at=NULL, locked_sha256=NULL WHERE id=?",
@@ -271,7 +289,7 @@ pub(crate) fn integrity(db: &mut Connection, w: &Workspace, project: &str, id: &
     Ok(json!({"refused":rejected,"locked":storage::locked(db,id)?}))
 }
 
-fn incoming_files(db: &Connection, w: &Workspace, project: &str) -> Res<Value> {
+pub(super) fn incoming_files(db: &Connection, w: &Workspace, project: &str) -> Res<Value> {
     let root = w.locate(db, Some(project))?;
     let dir = resolve(&root, ws::SLOTS[2])?;
     let mut files = vec![];
@@ -412,6 +430,7 @@ impl Backend {
                     status,
                     failure,
                     refund,
+                    tail,
                 } => {
                     let t = Take::get(db, w, project, &id)?;
                     if t.locked {
@@ -428,19 +447,14 @@ impl Backend {
                             scores,
                             failure,
                             refund,
+                            tail,
                         },
                     )?;
                     w.policy.observe(db, &t.scene)?;
                     versions::list(db, project).map(Value::Array)
                 }
-                Lock {
-                    id,
-                    locked,
-                    hash,
-                    approved,
-                } => {
-                    let t = Take::get(db, w, project, &id)?;
-                    lock(db, w, project, &t, locked, &hash, approved)?;
+                Lock(change) => {
+                    lock(db, w, project, &change)?;
                     versions::list(db, project).map(Value::Array)
                 }
                 Queue => feedback::queue(db, project),

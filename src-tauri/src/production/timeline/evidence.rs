@@ -120,13 +120,13 @@ pub(super) fn write(
     let mut cuts = vec![];
     let mut refs = vec![];
     let mut models = vec![];
-    let mut selected = std::collections::BTreeSet::new();
+
     for (index, c) in plan.edit.clips.iter().enumerate() {
         let s = &plan.sources[&c.take];
         let end = at + c.len();
         writeln!(
             md,
-            "| {} | {} · {} | {}~{} | {}~{} | {} · v{} |",
+            "| {} | {} · {} | {}~{} | {}~{} | {}{} |",
             index + 1,
             field(&s.label),
             field(&s.take.code),
@@ -135,35 +135,43 @@ pub(super) fn write(
             c.start,
             c.end,
             field(&s.model),
-            s.version_no
+            if s.adapter == "camera" {
+                String::new()
+            } else {
+                format!(" · v{}", s.version_no)
+            }
         )
         .map_err(msg)?;
         cuts.push(json!({"index":index+1,"offset":at,"frames":c.len(),"clip":c,"scene":s.take.scene,"label":s.label,
             "take":c.take,"code":s.take.code,"version":s.take.version,"file":s.rel,"sha256":s.take.hash}));
-        if selected.insert(c.take.clone()) {
-            let (locked,scores,how,parent):(i64,String,String,Option<String>)=db.query_row(
-                "SELECT locked_at,qa_scores_json,lineage_kind,parent_take_id FROM takes WHERE id=? AND is_locked=1",
-                [&c.take],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(msg)?;
-            models.push(json!({"take":c.take,"platform":s.platform,"model":s.model,"route":s.adapter,"width":s.width,
-                "height":s.height,"lineage":how,"parent":parent,"lockedAt":locked,"review":serde_json::from_str::<Value>(&scores).map_err(msg)?}));
-            let preview = &s.take.report["preview"];
-            let staged = history
-                .iter()
-                .any(|r| r["kind"] == "previs_staged" && r["hash"] == preview["digest"]);
-            let mut sheets = vec![];
-            for r in items(&s.take.refs)? {
-                sheets.push(json!({"name":r["name"],"role":r["role"],"file":r["rel"],"sha256":r["hash"],
-                    "approved":r["approved"],"recorded":history.iter().any(|e|e["kind"]=="sheet_approved"&&e["hash"]==r["hash"]&&e["target"]==r["id"])}))
-            }
-            refs.push(json!({"take":c.take,"sheets":sheets,"previs":{"file":preview["file"],"sha256":preview["digest"],
-                "frames":preview["frames"],"recorded":staged},"proof":s.proof}));
-        }
         at = end;
+    }
+    for (id, s) in &plan.sources {
+        if s.adapter == "camera" {
+            models.push(json!({"take":id,"route":"camera","confirmed":s.take.report["confirmed"],"sha256":s.take.hash,"proof":s.proof,"start":s.first,"end":s.frames}));
+            continue;
+        }
+        let (locked,scores,how,parent):(i64,String,String,Option<String>)=db.query_row(
+                "SELECT locked_at,qa_scores_json,lineage_kind,parent_take_id FROM takes WHERE id=? AND is_locked=1",
+                [id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(msg)?;
+        models.push(json!({"take":id,"platform":s.platform,"model":s.model,"route":s.adapter,"width":s.width,
+                "height":s.height,"lineage":how,"parent":parent,"lockedAt":locked,"review":serde_json::from_str::<Value>(&scores).map_err(msg)?}));
+        let preview = &s.take.report["preview"];
+        let staged = history
+            .iter()
+            .any(|r| r["kind"] == "previs_staged" && r["hash"] == preview["digest"]);
+        let mut sheets = vec![];
+        for r in items(&s.take.refs)? {
+            sheets.push(json!({"name":r["name"],"role":r["role"],"file":r["rel"],"sha256":r["hash"],
+                    "approved":r["approved"],"recorded":history.iter().any(|e|e["kind"]=="sheet_approved"&&e["hash"]==r["hash"]&&e["target"]==r["id"])}))
+        }
+        refs.push(json!({"take":id,"sheets":sheets,"previs":{"file":preview["file"],"sha256":preview["digest"],
+                "frames":preview["frames"],"recorded":staged},"proof":s.proof}));
     }
     write_json(
         dir,
         "편집_타임라인.json",
-        json!({"stamp":plan.stamp,"edit":plan.edit,"fps":24,"cuts":cuts}),
+        json!({"stamp":plan.stamp,"edit":plan.edit,"fps":24,"cuts":cuts,"sources":plan.provenance()}),
     )?;
     write_json(dir, "모델과_검수.json", json!(models))?;
     write_json(dir, "시트와_프리비즈.json", json!(refs))?;
@@ -171,13 +179,12 @@ pub(super) fn write(
     md.push_str("\n## 연출과 선택 근거\n\n");
     let mut versions = vec![];
     let mut used = std::collections::BTreeSet::new();
-    let mut visited = std::collections::BTreeSet::new();
-    for clip in &plan.edit.clips {
-        if !visited.insert(&clip.take) {
+    for s in plan.sources.values() {
+        let t = &s.take;
+        if s.adapter == "camera" {
+            writeln!(md,"### {}\n\n- 촬영 원본 직접 확인 · {}~{}프레임 · 생성 발행판과 비교 검수 없음\n- 원본 SHA-256 {}\n",field(&s.label),s.first,s.frames,t.hash).map_err(msg)?;
             continue;
         }
-        let s = &plan.sources[&clip.take];
-        let t = &s.take;
         let preview = &t.report["preview"];
         let sheet_count = items(&t.refs)?.len();
         let route = match s.adapter.as_str() {

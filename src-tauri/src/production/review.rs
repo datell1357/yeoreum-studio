@@ -1,6 +1,12 @@
 use super::*;
 use takes::Take;
-const INVALID_PROOF: &str = "검수 자료가 변경됐습니다. 다시 추출하세요.";
+#[path = "review_range.rs"]
+mod range;
+use range::Bounds;
+pub use range::Tail;
+const NO_REVIEW: &str =
+    "채택 근거와 잠금을 확인할 수 없습니다. 05 검수에서 다시 판정하고 잠그세요.";
+const INVALID_PROOF: &str = "검수 자료가 변경됐습니다. 05 검수에서 다시 추출하세요.";
 #[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Note {
@@ -25,34 +31,209 @@ pub(super) struct Verdict {
     pub scores: Scores,
     pub failure: Option<String>,
     pub refund: Option<String>,
+    #[serde(skip)]
+    pub tail: Option<Tail>,
 }
 fn cache(id: &str) -> String {
     format!("proof/{id}")
 }
-fn directory(db: &Connection, w: &Workspace, project: &str, meta: &Value) -> Res<PathBuf> {
-    let root = w.locate(db, Some(project))?;
-    let dir = resolve(&root, string(&meta["folder"])?)?;
-    knowledge::root_dir(&dir)
-}
 fn metadata(db: &Connection, project: &str, id: &str) -> Res<Value> {
-    Ok(storage::doc(db, project, &cache(id))?["value"].clone())
+    Ok(storage::doc(db, project, &cache(id))?["value"].take())
 }
-fn manifest(dir: &Path, meta: &Value) -> Res<Value> {
-    let bytes = read_blob(&resolve(dir, "frames.json")?, 5 << 20)?;
-    if ws::sha(&bytes) != meta["proof"] {
+
+struct Evidence {
+    dir: PathBuf,
+    meta: Value,
+    hashes: Value,
+    bounds: Bounds,
+}
+
+impl Evidence {
+    fn load(root: &Path, meta: Value) -> Res<Self> {
+        let folder = meta["folder"].as_str().ok_or(INVALID_PROOF)?;
+        if !folder.starts_with(&format!("{}/", ws::SLOTS[4])) {
+            return Err(INVALID_PROOF.into());
+        }
+        let dir = knowledge::root_dir(&resolve(root, folder)?)?;
+        let bytes = read_blob(&resolve(&dir, "frames.json")?, 5 << 20)?;
+        if ws::sha(&bytes) != meta["proof"] {
+            return Err(INVALID_PROOF.into());
+        }
+        let hashes: Value = serde_json::from_slice(&bytes).map_err(msg)?;
+        if hashes["id"] != meta["id"]
+            || hashes["source"] != meta["hash"]
+            || hashes["preview"] != meta["preview"]
+            || hashes["version"] != meta["version"]
+            || hashes["scan"] != meta["scan"]
+        {
+            return Err(INVALID_PROOF.into());
+        }
+        let bounds = Bounds::checked(&meta, &hashes)?;
+        Ok(Self {
+            dir,
+            meta,
+            hashes,
+            bounds,
+        })
+    }
+
+    fn matches(&self, t: &Take) -> Res<()> {
+        let preview = &t.report["preview"];
+        let meta = &self.meta;
+        if meta["id"] != t.id
+            || meta["version"] != t.version
+            || meta["hash"] != t.hash
+            || meta["blocking"] != t.report["blocking"]
+            || (t.kind == "video"
+                && (meta["preview"] != preview["digest"]
+                    || (!preview.is_null()
+                        && (preview["scene"] != t.scene
+                            || preview["frames"] != meta["left"]
+                            || preview["fps"] != 24))))
+            || (t.kind == "image" && (meta["left"] != 0 || meta["right"] != 1))
+        {
+            return Err(INVALID_PROOF.into());
+        }
+        Ok(())
+    }
+
+    fn verify_frames(&self) -> Res<()> {
+        for track in ["a", "b", "s"] {
+            for (i, v) in items(&self.hashes[track])?.iter().enumerate() {
+                if file_hash(&resolve(&self.dir, &format!("{track}{i:05}.png"))?)? != *v {
+                    return Err(INVALID_PROOF.into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn cached(db: &Connection, root: &Path, project: &str, t: &Take, meta: Value) -> Res<Value> {
+        if meta["scan"].is_null() {
+            return Err(INVALID_PROOF.into());
+        }
+        let mut evidence = Self::load(root, meta)?;
+        evidence.matches(t)?;
+        if t.locked {
+            evidence.approval(db, root, project, t)?;
+        } else if t.status == "passed" && evidence.approval(db, root, project, t).is_err() {
+            // Return a hint to the inspector without modifying the stored proof.
+            evidence.meta["needsReview"] = json!(true);
+        }
+        Ok(evidence.meta)
+    }
+
+    // The last human verdict is authoritative, including for a pre-0.5 lock.
+    // The mutable proof cache alone cannot grant access to any frames.
+    fn approval(&self, db: &Connection, root: &Path, project: &str, t: &Take) -> Res<(u32, Value)> {
+        self.matches(t)?;
+        if t.status != "passed" || (t.kind == "video" && self.meta["left"] == 0) {
+            return Err(NO_REVIEW.into());
+        }
+        let (review_id, raw, hash, scores, at): (i64, String, String, String, Option<i64>) = db
+            .query_row(
+                "SELECT a.id,a.payload_json,a.artifact_sha256,t.qa_scores_json,t.locked_at
+              FROM audit_events a JOIN takes t ON t.id=a.target_id
+              JOIN scenes s ON s.id=t.scene_id JOIN blocks b ON b.id=s.block_id
+              WHERE a.project_id=? AND b.project_id=a.project_id AND a.target_id=?
+                AND a.actor='human' AND a.event_type='take_reviewed'
+                AND t.scene_id=? AND t.media_kind=? AND t.prompt_version_id=? AND t.file_sha256=? AND t.qa_status='passed'
+                AND t.is_locked=? AND (t.is_locked=0 OR t.locked_sha256=t.file_sha256)
+              ORDER BY a.id DESC LIMIT 1",
+                params![project, t.id, t.scene, t.kind, t.version, t.hash, t.locked],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .map_err(|_| NO_REVIEW)?;
+        let audit: Value = serde_json::from_str(&raw).map_err(msg)?;
+        let scores: Value = serde_json::from_str(&scores).map_err(msg)?;
+        if audit["scores"] != scores
+            || audit["status"] != "passed"
+            || scores["proof"] != self.meta["proof"]
+        {
+            return Err(NO_REVIEW.into());
+        }
+        let file = string(&audit["file"])?;
+        if !file.starts_with(&format!("{}/", string(&self.meta["folder"])?)) {
+            return Err(INVALID_PROOF.into());
+        }
+        let bytes = read_blob(&resolve(root, file)?, 8 << 20)?;
+        let body: Value = serde_json::from_slice(&bytes).map_err(|_| INVALID_PROOF)?;
+        if ws::sha(&bytes) != hash
+            || body["take"] != t.id
+            || body["version"] != t.version
+            || body["digest"] != t.hash
+            || body["frames"] != self.meta
+            || body["review"]["proof"] != self.meta["proof"]
+            || body["review"]["status"] != "passed"
+            || body.get("range") != scores.get("range")
+            || !body["review"]["scores"].is_object()
+        {
+            return Err(
+                "채택 당시 판정 파일과 검수 근거가 다릅니다. 05 검수에서 다시 판정하세요.".into(),
+            );
+        }
+        let mut expected = body["review"]["scores"].clone();
+        expected["proof"] = body["review"]["proof"].clone();
+        expected["at"] = body["at"].clone();
+        if let Some(range) = body.get("range") {
+            expected["range"] = range.clone();
+        }
+        if expected != scores {
+            return Err(INVALID_PROOF.into());
+        }
+        let end = self
+            .bounds
+            .approved_end(&self.meta, &self.hashes, scores.get("range"))?;
+        if end > self.bounds.common {
+            let last = resolve(&self.dir, &format!("b{:05}.png", end - 1))?;
+            if ws::sha(&read_blob(&last, 2 << 20)?) != scores["range"]["last"]["hash"] {
+                return Err(INVALID_PROOF.into());
+            }
+        }
+        let approval = json!({"review_id":review_id, "digest":hash, "version":t.version, "hash":t.hash,
+            "proof":scores["proof"],"range":scores["range"],"allowed_end":end});
+        if t.locked {
+            let (id, raw, artifact): (i64, String, String) = db.query_row(
+                "SELECT id,payload_json,artifact_sha256 FROM audit_events WHERE project_id=?
+                AND target_id=? AND actor='human' AND event_type='take_locked' ORDER BY id DESC LIMIT 1",
+                params![project,t.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            ).map_err(|_| NO_REVIEW)?;
+            let lock: Value = serde_json::from_str(&raw).map_err(msg)?;
+            let legacy = lock.get("approval").is_none() && scores.get("range").is_none();
+            if id <= review_id
+                || artifact != t.hash
+                || lock["unlock"] != false
+                || lock["at"] != at.ok_or(NO_REVIEW)?
+                || lock["code"] != t.code
+                || (!legacy && lock["approval"] != approval)
+            {
+                return Err(NO_REVIEW.into());
+            }
+        }
+        Ok((end, approval))
+    }
+}
+
+fn checked_proof(
+    db: &Connection,
+    w: &Workspace,
+    project: &str,
+    t: &Take,
+    proof: Option<&str>,
+) -> Res<Evidence> {
+    let meta = metadata(db, project, &t.id)?;
+    if meta.is_null() || proof.is_some_and(|p| p != meta["proof"]) {
         return Err(INVALID_PROOF.into());
     }
-    let m: Value = serde_json::from_slice(&bytes).map_err(msg)?;
-    if m["id"] != meta["id"]
-        || m["source"] != meta["hash"]
-        || m["preview"] != meta["preview"]
-        || m["version"] != meta["version"]
-        || m["scan"] != meta["scan"]
-    {
-        return Err(INVALID_PROOF.into());
-    }
-    Ok(m)
+    t.source(db, w, project)?;
+    let evidence = Evidence::load(&w.locate(db, Some(project))?, meta)?;
+    evidence.matches(t)?;
+    evidence.verify_frames()?;
+    Ok(evidence)
 }
+
+#[cfg(feature = "app-qa")]
 pub(super) fn validate_proof(
     db: &Connection,
     w: &Workspace,
@@ -60,50 +241,63 @@ pub(super) fn validate_proof(
     t: &Take,
     proof: Option<&str>,
 ) -> Res<Value> {
-    let meta = metadata(db, project, &t.id)?;
-    if meta.is_null() || meta["hash"] != t.hash || proof.is_some_and(|p| p != meta["proof"]) {
-        return Err(INVALID_PROOF.into());
-    }
-    let preview = t.source(db, w, project)?;
-    if meta["preview"] != json!(preview.map(|p| p.1)) {
-        return Err(INVALID_PROOF.into());
-    }
-    let dir = directory(db, w, project, &meta)?;
-    let hashes = manifest(&dir, &meta)?;
-    for track in ["a", "b", "s"] {
-        for (i, v) in items(&hashes[track])?.iter().enumerate() {
-            if file_hash(&resolve(&dir, &format!("{track}{i:05}.png"))?)? != *v {
-                return Err(INVALID_PROOF.into());
-            }
-        }
-    }
-    Ok(meta)
+    Ok(checked_proof(db, w, project, t, proof)?.meta)
 }
+
 pub(super) fn validate_record(db: &Connection, w: &Workspace, project: &str, t: &Take) -> Res<()> {
-    let (audit,hash,scores):(String,String,String)=db.query_row(
-        "SELECT a.payload_json,a.artifact_sha256,t.qa_scores_json FROM audit_events a JOIN takes t ON t.id=a.target_id WHERE a.project_id=? AND a.target_id=? AND a.actor='human' AND a.event_type='take_reviewed' ORDER BY a.id DESC LIMIT 1",
-        params![project,t.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|INVALID_PROOF)?;
-    let audit: Value = serde_json::from_str(&audit).map_err(msg)?;
-    let scores: Value = serde_json::from_str(&scores).map_err(msg)?;
-    if audit["scores"] != scores || audit["status"] != "passed" {
-        return Err(INVALID_PROOF.into());
-    }
-    let proof = string(&scores["proof"])?;
-    let file = resolve(&w.locate(db, Some(project))?, string(&audit["file"])?)?;
-    let bytes = read_blob(&file, 8 << 20)?;
-    let body: Value = serde_json::from_slice(&bytes).map_err(|_| INVALID_PROOF)?;
-    if ws::sha(&bytes) != hash
-        || body["take"] != t.id
-        || body["version"] != t.version
-        || body["digest"] != t.hash
-        || body["review"]["proof"] != proof
-        || body["review"]["status"] != "passed"
-    {
-        return Err("채택 당시 판정 파일이 변경됐습니다. 원본을 확인하세요.".into());
-    }
-    validate_proof(db, w, project, t, Some(proof))?;
+    let evidence = checked_proof(db, w, project, t, None)?;
+    evidence.approval(db, &w.locate(db, Some(project))?, project, t)?;
     Ok(())
 }
+
+pub(super) fn lock_approval(
+    db: &Connection,
+    w: &Workspace,
+    project: &str,
+    t: &Take,
+    expected: Option<&str>,
+) -> Res<Value> {
+    let evidence = checked_proof(db, w, project, t, None)?;
+    let (_, approval) = evidence.approval(db, &w.locate(db, Some(project))?, project, t)?;
+    if evidence.bounds.right > evidence.bounds.common && expected.is_none() {
+        return Err(range::NO_CHOICE.into());
+    }
+    if expected.is_some_and(|id| approval["range"]["id"] != id) {
+        return Err(CHANGED.into());
+    }
+    Ok(approval)
+}
+
+// source() verifies the original itself. Keep catalog and frame reads bounded
+// here; lock and final output additionally rehash every frame via checked_proof.
+pub(super) fn allowed_end(
+    db: &Connection,
+    project: &str,
+    take: &takes::Take,
+    right: u32,
+) -> Res<u32> {
+    if !take.locked || take.kind != "video" || take.status != "passed" {
+        return Err(NO_REVIEW.into());
+    }
+    let (root, rel): (String, String) = db
+        .query_row(
+            "SELECT p.work_dir,t.file_rel_path FROM projects p JOIN blocks b ON b.project_id=p.id
+          JOIN scenes s ON s.block_id=b.id JOIN takes t ON t.scene_id=s.id WHERE p.id=? AND t.id=?",
+            params![project, take.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| NO_REVIEW)?;
+    let root = knowledge::root_dir(Path::new(&root))?;
+    if resolve(&root, &rel)? != take.path {
+        return Err(CHANGED.into());
+    }
+    let evidence = Evidence::load(&root, metadata(db, project, &take.id)?)?;
+    if evidence.bounds.right != right {
+        return Err(INVALID_PROOF.into());
+    }
+    Ok(evidence.approval(db, &root, project, take)?.0)
+}
+
 impl Backend {
     pub(super) fn prepare_review(
         &self,
@@ -132,20 +326,21 @@ impl Backend {
             self.production_scope(Some(profile), project, |db, w| {
                 let t = Take::get(db, w, project, id)?;
                 let preview = t.source(db, w, project)?;
-                let slot = folder(&w.locate(db, Some(project))?, ws::SLOTS[4])?;
+                let root = w.locate(db, Some(project))?;
                 let old = storage::doc(db, project, &cache(id))?;
-                let meta = &old["value"];
-                let ready = !refresh
-                    && !meta["scan"].is_null()
-                    && meta["hash"] == t.hash
-                    && meta["preview"] == json!(preview.as_ref().map(|p| &p.1))
-                    && directory(db, w, project, meta)
-                        .and_then(|dir| manifest(&dir, meta))
-                        .is_ok();
+                let ready = if refresh {
+                    None
+                } else {
+                    Evidence::cached(db, &root, project, &t, old["value"].clone()).ok()
+                };
+                if t.locked && ready.is_none() {
+                    return Err("잠긴 검수 자료를 교체할 수 없습니다. 원본을 복구하거나 잠금을 해제한 뒤 다시 추출하세요.".into());
+                }
+                let slot = folder(&root, ws::SLOTS[4])?;
                 Ok((t, preview, slot, old, ready))
             })?;
-        if ready {
-            return Ok(old["value"].clone());
+        if let Some(meta) = ready {
+            return Ok(meta);
         }
         let tmp = tempfile::Builder::new()
             .prefix(".review-")
@@ -171,6 +366,7 @@ impl Backend {
         let mut meta = json!({"folder":format!("{}/{name}",ws::SLOTS[4]),"id":id,"version":take.version,"hash":take.hash,"preview":preview.as_ref().map(|p|&p.1),"fps":24,"count":count,"left":a.len(),"right":b.len(),"blocking":take.report["blocking"]});
         meta["scan"] = review_scan::inspect(dir, a.len(), &s, video)?;
         let hashes = json!({"scan":meta["scan"],"a":a,"b":b,"s":s,"fps":24,"id":id,"version":take.version,"source":take.hash,"preview":meta["preview"]});
+        Bounds::checked(&meta, &hashes)?;
         let bytes = serde_json::to_vec(&hashes).map_err(msg)?;
         meta["proof"] = json!(ws::sha(&bytes));
         write_new(&dir.join("frames.json"), &bytes)?;
@@ -180,16 +376,22 @@ impl Backend {
             {
                 return Err(CHANGED.into());
             }
-            let current = Take::get(db, w, project, id)?;
-            let same = current.source(db, w, project)?;
-            if current.hash != take.hash || same != preview || current.version != take.version {
+            let tx = db
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(msg)?;
+            let current = Take::get(&tx, w, project, id)?;
+            let same = current.source(&tx, w, project)?;
+            if current.locked
+                || current.hash != take.hash
+                || same != preview
+                || current.version != take.version
+            {
                 return Err(CHANGED.into());
             }
             let target = resolve(&slot, &name)?;
             if target.exists() {
                 return Err(CHANGED.into());
             }
-            let tx = db.transaction().map_err(msg)?;
             storage::cas(
                 &tx,
                 project,
@@ -199,6 +401,10 @@ impl Backend {
             )?;
             fs::rename(dir, &target).map_err(msg)?;
             tx.commit().map_err(msg)?;
+            // This UI hint is not part of the immutable proof or the stored document.
+            if current.status == "passed" {
+                meta["needsReview"] = json!(true);
+            }
             Ok(meta)
         })
     }
@@ -212,18 +418,21 @@ pub(super) fn cut_frame(
     strip: bool,
 ) -> Res<Value> {
     let take = Take::get(db, w, project, id)?;
-    let meta = metadata(db, project, id)?;
-    if !take.locked
-        || take.status != "passed"
-        || take.kind != "video"
-        || meta["id"] != id
-        || meta["hash"] != take.hash
-    {
-        return Err(INVALID_PROOF.into());
+    if !take.locked || take.kind != "video" {
+        return Err(NO_REVIEW.into());
     }
-    let dir = directory(db, w, project, &meta)?;
-    let hashes = manifest(&dir, &meta)?;
-    media::image(&dir, if strip { "s" } else { "b" }, index, &hashes)
+    let root = w.locate(db, Some(project))?;
+    let evidence = Evidence::load(&root, metadata(db, project, id)?)?;
+    let (end, _) = evidence.approval(db, &root, project, &take)?;
+    if index >= end as usize {
+        return Err(range::NO_CHOICE.into());
+    }
+    media::image(
+        &evidence.dir,
+        if strip { "s" } else { "b" },
+        index,
+        &evidence.hashes,
+    )
 }
 pub(super) fn images(
     db: &Connection,
@@ -241,20 +450,29 @@ pub(super) fn images(
     if meta["proof"] != proof || meta["id"] != id {
         return Err(CHANGED.into());
     }
-    let dir = directory(db, w, project, &meta)?;
-    let hashes = manifest(&dir, &meta)?;
+    let evidence = Evidence::load(&w.locate(db, Some(project))?, meta)?;
+    let last = evidence.bounds.last_request(&frames, strip);
     let mut list = vec![];
     for i in frames {
-        if i >= meta["count"].as_u64().ok_or(CHANGED)? as usize {
+        if i >= evidence.bounds.right as usize {
             return Err(INVALID.into());
         }
-        let image = |track| media::image(&dir, track, i, &hashes);
-        let left = if strip || meta["left"] == 0 {
+        let image = |track| media::image(&evidence.dir, track, i, &evidence.hashes);
+        let left = if strip || i >= evidence.bounds.common as usize || evidence.meta["left"] == 0 {
             Value::Null
         } else {
             image("a")?
         };
-        list.push(json!({"index":i,"left":left,"right":image(if strip{"s"}else{"b"})?}))
+        let mut pair = json!({"index":i,"left":left,"right":image(if strip{"s"}else{"b"})?});
+        if last {
+            let t = Take::get(db, w, project, id)?;
+            evidence.matches(&t)?;
+            t.verify()?;
+            if !t.locked {
+                pair["endReceipt"] = json!(range::issue(db, project, &evidence.meta)?);
+            }
+        }
+        list.push(pair);
     }
     Ok(Value::Array(list))
 }
@@ -283,11 +501,16 @@ pub(super) fn record(
     if v.status != "passed" && s.notes.is_empty() {
         return Err("수정하거나 기각할 시각에 메모를 남기세요.".into());
     }
-    let meta = validate_proof(db, w, project, t, Some(&v.proof))?;
-    let count = meta["count"].as_u64().ok_or(INVALID_PROOF)?;
-    if s.notes.iter().any(|n| {
-        n.frame as u64 >= count || n.text.trim().is_empty() || n.text.chars().count() > 300
-    }) {
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(msg)?;
+    let evidence = checked_proof(&tx, w, project, t, Some(&v.proof))?;
+    let meta = &evidence.meta;
+    let count = evidence.bounds.right;
+    if s.notes
+        .iter()
+        .any(|n| n.frame >= count || n.text.trim().is_empty() || n.text.chars().count() > 300)
+    {
         return Err("메모 시각과 내용을 확인하세요.".into());
     }
     if v.status == "passed" && t.kind == "video" && meta["left"] == 0 {
@@ -301,15 +524,21 @@ pub(super) fn record(
     let mut scores = json!(s);
     scores["proof"] = json!(v.proof);
     scores["at"] = json!(now());
-    let body = json!({"take":t.id,"version":t.version,"digest":t.hash,"frames":meta,"review":v,"at":scores["at"]});
+    let mut body = json!({"take":t.id,"version":t.version,"digest":t.hash,"frames":meta,"review":v,"at":scores["at"]});
+    if t.kind == "video" && v.status == "passed" {
+        let range =
+            evidence
+                .bounds
+                .decide(&tx, project, meta, &evidence.hashes, v.tail.as_ref())?;
+        scores["range"] = range.clone();
+        body["range"] = range;
+    } else if v.tail.is_some() {
+        return Err(INVALID.into());
+    }
     let data = serde_json::to_vec_pretty(&body).map_err(msg)?;
     knowledge::ensure_safe(&String::from_utf8_lossy(&data))?;
     let name = format!("판정_{}_{}.json", now(), &uid()[..8]);
-    let dir = directory(db, w, project, &meta)?;
-    let tx = db
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(msg)?;
-    let changed=tx.execute("UPDATE takes SET qa_status=?,qa_scores_json=?,failure_category=?,refund_note=? WHERE id=? AND file_sha256=? AND is_locked=0",params![v.status,scores.to_string(),v.failure,v.refund,t.id,t.hash]).map_err(msg)?;
+    let changed=tx.execute("UPDATE takes SET qa_status=?,qa_scores_json=?,failure_category=?,refund_note=? WHERE id=? AND file_sha256=? AND is_locked=0 AND prompt_version_id=?",params![v.status,scores.to_string(),v.failure,v.refund,t.id,t.hash,t.version]).map_err(msg)?;
     if changed != 1 {
         return Err(CHANGED.into());
     }
@@ -323,6 +552,6 @@ pub(super) fn record(
         &json!({"status":v.status,"scores":scores,"file":format!("{}/{}",string(&meta["folder"])?,name)}),
         Some(&ws::sha(&data)),
     )?;
-    write_new(&resolve(&dir, &name)?, &data)?;
+    write_new(&resolve(&evidence.dir, &name)?, &data)?;
     tx.commit().map_err(msg)
 }

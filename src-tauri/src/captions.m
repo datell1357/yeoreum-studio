@@ -40,33 +40,43 @@ int ys_caption(const char *destination, int width, int height, const char *ko, c
         const char *texts[] = {ko,en,ja};
         for (int i = 2; i >= 0; i--) {
             if (!texts[i][0]) continue;
-            NSString *text = [NSString stringWithUTF8String:texts[i]];
+            NSArray<NSString *> *lines = [[NSString stringWithUTF8String:texts[i]] componentsSeparatedByString:@"\n"];
             CGFloat size = base * (i == 0 ? .057 : .044);
-            CTLineRef line = captionLine(text, size, i == 0, YES);
-            CGFloat advance = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
-            if (advance > maxWidth) {
-                size *= maxWidth / advance;
+            CGFloat widest = 0;
+            for (NSString *text in lines) {
+                CTLineRef line = captionLine(text, size, i == 0, YES);
+                CGFloat advance = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+                widest = MAX(widest, advance);
                 CFRelease(line);
-                if (size < base * .024) {
+            }
+            if (widest > maxWidth) size *= maxWidth / widest;
+            if (size < base * .024) {
+                CGContextRelease(ctx);
+                return -1;
+            }
+            // Core Graphics builds from the bottom up. Keep one size per language.
+            for (NSString *text in lines.reverseObjectEnumerator) {
+                CTLineRef line = captionLine(text, size, i == 0, YES);
+                CGFloat ascent, descent;
+                CGFloat advance = CTLineGetTypographicBounds(line, &ascent, &descent, NULL);
+                if (bottom + descent + ascent > height * .95) {
+                    CFRelease(line);
                     CGContextRelease(ctx);
                     return -1;
                 }
-                line = captionLine(text, size, i == 0, YES);
+                CGContextSetTextPosition(ctx, (width - advance) / 2, bottom + descent);
+                CTLineDraw(line, ctx);
+                CFRelease(line);
+                // Preserve thin Korean and Japanese counters when viewed at phone size.
+                CGContextSaveGState(ctx);
+                CGContextSetShadowWithColor(ctx, CGSizeZero, 0, NULL);
+                line = captionLine(text, size, i == 0, NO);
+                CGContextSetTextPosition(ctx, (width - advance) / 2, bottom + descent);
+                CTLineDraw(line, ctx);
+                CFRelease(line);
+                CGContextRestoreGState(ctx);
+                bottom += ascent + descent + base * .012;
             }
-            CGFloat ascent, descent;
-            advance = CTLineGetTypographicBounds(line, &ascent, &descent, NULL);
-            CGContextSetTextPosition(ctx, (width - advance)/2, bottom + descent);
-            CTLineDraw(line,ctx);
-            CFRelease(line);
-            // Preserve thin Korean and Japanese counters when viewed at phone size.
-            CGContextSaveGState(ctx);
-            CGContextSetShadowWithColor(ctx, CGSizeZero, 0, NULL);
-            line=captionLine(text,size,i==0,NO);
-            CGContextSetTextPosition(ctx, (width - advance)/2, bottom + descent);
-            CTLineDraw(line,ctx);
-            CFRelease(line);
-            CGContextRestoreGState(ctx);
-            bottom += ascent + descent + base * .012;
         }
         CGImageRef image = CGBitmapContextCreateImage(ctx);
         CGContextRelease(ctx);

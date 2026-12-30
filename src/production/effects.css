@@ -1,0 +1,206 @@
+.fx-panel {
+  min-width: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  border-top: 1px solid var(--line);
+}
+.fx-panel .p-group {
+  gap: 8px;
+  padding: 16px 0;
+}
+.fx-panel .p-group p {
+  font-size: 12px;
+  line-height: 1.6;
+}
+.fx-panel .p-num,
+.fx-panel .link-btn {
+  gap: 8px;
+  font-size: 12px;
+}
+.fx-panel .p-num.slider > span {
+  width: 80px;
+}
+.fx-panel .p-num.slider > div {
+  width: 72px;
+}
+.fx-panel .p-num input[type='range'] {
+  min-width: 0;
+  flex: 1;
+}
+.fx-panel .p-num > div input[type='number'] {
+  height: 32px;
+}
+.fx-panel .p-num > div:has(small) input[type='number'] {
+  padding: 0 24px 0 8px;
+}
+.fx-panel .p-num input:invalid {
+  border-color: var(--orange);
+}
+.fx-position,
+.fx-readout {
+  color: var(--soft);
+}
+.fx-readout {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+  min-height: 24px;
+}
+.fx-readout .mono {
+  color: var(--muted);
+}
+.fx-values,
+.fx-pairs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.fx-values:disabled .p-num {
+  opacity: 0.55;
+}
+.fx-pairs {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.fx-pairs .p-num {
+  flex-direction: column;
+  align-items: stretch;
+}
+.fx-pairs .p-num > div {
+  width: 100%;
+}
+.fx-track {
+  border-radius: 6px;
+  background: var(--floor);
+}
+.fx-wave,
+.fx-peaks,
+.fx-unavailable {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.fx-wave {
+  position: relative;
+  height: 48px;
+  padding: 0 8px;
+  color: var(--muted);
+}
+.fx-wave:focus-within {
+  outline: 2px solid var(--action);
+  outline-offset: 1px;
+  border-radius: 6px;
+}
+.fx-wave input[type='range'] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+.fx-unavailable {
+  color: var(--orange);
+}
+.fx-unavailable .link-btn {
+  position: relative;
+  z-index: 1;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.fx-peaks {
+  position: relative;
+  gap: 1px;
+  height: 40px;
+  flex: 1;
+  min-width: 0;
+}
+.fx-peaks::before,
+.fx-points::before {
+  content: '';
+  position: absolute;
+  inset: 50% 0 auto;
+  height: 1px;
+  background: var(--stroke);
+}
+.fx-peaks i {
+  flex: 1;
+  background: var(--soft);
+  border-radius: 1px;
+}
+.fx-points {
+  position: relative;
+  height: 24px;
+  margin: 0 8px;
+}
+.fx-head {
+  pointer-events: none;
+  position: absolute;
+  top: -48px;
+  bottom: 0;
+  width: 1px;
+  background: var(--action);
+}
+.fx-point {
+  position: absolute;
+  height: 24px;
+  width: 16px;
+  transform: translateX(-50%);
+  cursor: grab;
+  touch-action: none;
+}
+.fx-point:active {
+  cursor: grabbing;
+}
+.fx-point::after {
+  content: '';
+  width: 9px;
+  height: 9px;
+  transform: rotate(45deg);
+  border: 1px solid var(--floor);
+  background: var(--muted);
+}
+.fx-point[aria-pressed='true'],
+.fx-point:hover {
+  z-index: 1;
+}
+.fx-point[aria-pressed='true']::after,
+.fx-point:hover::after {
+  background: var(--action);
+}
+.fx-navigation {
+  background: var(--panel);
+  padding-top: 8px;
+}
+.fx-layers {
+  max-height: 224px;
+  overflow: auto;
+}
+.fx-layers li {
+  border-top: 1px solid var(--line);
+  padding: 8px 0;
+}
+.fx-jump {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 0 8px;
+  height: 40px;
+}
+.fx-jump:focus-visible {
+  outline-offset: -2px;
+}
+.fx-jump:hover,
+.fx-layers [data-current='true'] .fx-jump {
+  background: var(--raised);
+}
+.fx-jump .truncate {
+  max-width: 100%;
+}
+.fx-jump .mono {
+  color: var(--muted);
+  font-size: 11px;
+}
+.fx-layers [data-current='true'] .mono {
+  color: var(--action);
+}

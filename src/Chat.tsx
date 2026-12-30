@@ -561,7 +561,7 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
   }
   function submit() {
     if (!text.trim() || busy || voice || !ready) return
-    if (editing && text.trim().startsWith('/')) {
+    if (editing && (text.trim().startsWith('/') || isOrder(text.trim()))) {
       localCommand(text.trim())
       return
     }
@@ -767,7 +767,7 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
             <span className="truncate">{model}</span>
             <ChevronDown size={13} />
           </button>
-          <small>{editing && text.trim().startsWith('/') ? '로컬' : '수동'}</small>
+          <small>{editing && (text.trim().startsWith('/') || isOrder(text.trim())) ? '로컬' : '수동'}</small>
           <span className="grow" />
           <IconButton
             label="자료 참조"

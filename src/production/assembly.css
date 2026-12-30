@@ -65,7 +65,7 @@
   border-radius: 6px;
 }
 .assembly-dock .clip-actions button {
-  min-width: 48px;
+  min-width: 36px;
 }
 .assembly-dock .cut-reference,
 .monitor-head small {
@@ -338,6 +338,7 @@
   font: 10px var(--mono);
 }
 .time-ruler span {
+  white-space: nowrap;
   position: absolute;
   bottom: 3px;
   height: 16px;
@@ -346,6 +347,7 @@
   border-left: 1px solid var(--stroke);
 }
 .clip-column {
+  container-type: inline-size;
   position: relative;
   padding-right: 2px;
   min-width: 0;
@@ -397,6 +399,12 @@
   color: #e1ecf7;
   font-weight: 540;
   line-height: 18px;
+}
+@container (width < 42px) {
+  .clip-name,
+  .clip-column > button > .truncate {
+    visibility: hidden;
+  }
 }
 .clip-column[data-selected='true'] .filmstrip {
   opacity: 1;
@@ -470,5 +478,81 @@
   }
   .track-info {
     height: 28px;
+  }
+}
+
+.camera-source {
+  width: min(488px, 90vw);
+  color: inherit;
+  padding: 22px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  font-size: 13px;
+}
+.camera-source::backdrop {
+  background: rgb(0 0 0 / 0.48);
+}
+.camera-source > section {
+  display: grid;
+  gap: 12px;
+}
+.camera-source header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 16px;
+}
+.camera-source p {
+  margin: 0;
+  color: var(--soft);
+  line-height: 1.6;
+}
+.camera-source select,
+.camera-source input {
+  width: 100%;
+  min-width: 0;
+}
+.camera-source .camera-picture {
+  display: grid;
+  place-items: center;
+  height: 212px;
+  background: var(--well);
+  border-radius: 6px;
+}
+.camera-source img {
+  max-width: 100%;
+  max-height: 212px;
+}
+.camera-source footer {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.camera-source label {
+  display: grid;
+  gap: 5px;
+}
+.camera-source label.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.camera-source input[type='checkbox'] {
+  width: auto;
+}
+.camera-source p[role='alert'] {
+  color: #ebc871;
+}
+@container assembly (max-width: 695px) {
+  .source-row {
+    gap: 4px;
+    padding-inline: 8px;
+  }
+  .source-row > .btn {
+    padding-inline: 7px;
+  }
+  .source-row select {
+    min-width: 78px;
   }
 }

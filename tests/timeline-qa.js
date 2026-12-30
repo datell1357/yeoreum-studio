@@ -1099,7 +1099,650 @@ window.timelineTest = async function ({
     await snap('upgrade_1280')
     assert((await load()).doc.rev === prior.doc.rev + 1, '편집판 한 번만 저장')
   }
+  const testCamera = '촬영 시험.mp4'
+  const baseClip = (s, start = s.first, end = s.frames) => ({
+    take: s.id,
+    start,
+    end,
+    script: '',
+    captions: ['', '', ''],
+    patches: [],
+    volume: 100,
+    sound: null,
+    level: 100,
+  })
+  const overlay = (s, at = 48) => ({
+    take: s.id,
+    at,
+    start: s.first,
+    end: s.first + 20,
+    x: 19,
+    y: 8,
+    scale: 35,
+    opacity: 85,
+  })
+  const motion = (at, opacity, fields = {}) => ({
+    at,
+    opacity,
+    x: 0,
+    y: 0,
+    scale: 100,
+    rotation: 0,
+    speed: 100,
+    ...fields,
+  })
+  const output = async (rev, action = 'final') => {
+    const start = performance.now()
+    const data = await cut('produce', { rev, action, approved: true })
+    const receipt = data[action]
+    const ms = Math.round(performance.now() - start)
+    ;(trace.timings ??= []).push({ action, ms, frames: receipt?.frames })
+    assert(receipt && receipt.rev === rev, action + ' 출력과 저장 판 확인', receipt?.file)
+    return receipt
+  }
+  const setEdit = async (board, timeline) => {
+    const { doc } = await load()
+    return query({ op: 'save', rev: doc.rev, body: { ...doc.value, timeline }, board })
+  }
+  const fit = (title) => {
+    const overflow = all(
+      '.source-row,.assembly,.assembly-dock,.assembly-dock .p-scroll,.camera-source[open],.fx-panel,.cue-editor'
+    )
+      .filter((n) => n.clientWidth && n.scrollWidth > n.clientWidth + 1)
+      .map((n) => [n.className, n.scrollWidth, n.clientWidth])
+    assert(!overflow.length, title, overflow)
+  }
+  async function editlong() {
+    await size(1440, 900)
+    const board = await matchingBoard()
+    const file = await cut('footage_info', { name: testCamera })
+    assert(file.frames === 164, '실측 원본 164프레임', file)
+    const source = await cut('register_footage', {
+      name: testCamera,
+      hash: file.hash,
+      start: 0,
+      end: 164,
+      approved: true,
+    })
+    const part = baseClip(source, 0, 144)
+    const edit = {
+      aspect: '9:16',
+      size: 480,
+      burn: true,
+      clips: Array.from({ length: 300 }, () => part),
+      cues: [],
+    }
+    if (scenario === 'editscale') {
+      edit.cues = Array.from({ length: 300 }, (_, i) => ({
+        lang: 'ko',
+        start: i * 144 + 60,
+        end: i * 144 + 80,
+        text: '구간 ' + (i + 1),
+      }))
+      const start = performance.now()
+      const rev = await setEdit(board, edit)
+      trace.saveMs = Math.round(performance.now() - start)
+      trace.long = await output(rev)
+      assert(
+        trace.long.count === 300 && trace.long.frames === 43200 && trace.long.reusedParts === 0,
+        '서로 다른 자막 300개와 30분 전량 렌더'
+      )
+      return
+    }
+    const multi = {
+      ...edit,
+      clips: edit.clips.slice(0, 22),
+      cues: Array.from({ length: 22 }, (_, i) => ({
+        lang: 'ko',
+        start: i * 144 + 60,
+        end: i * 144 + 80,
+        text: '한 구절만 ' + (i + 1),
+      })),
+    }
+    await refuse(
+      () => setEdit(board, { ...edit, clips: Array.from({ length: 513 }, () => part) }),
+      '513컷 저장 거절',
+      /512/
+    )
+    await refuse(
+      () =>
+        setEdit(board, {
+          ...edit,
+          clips: Array.from({ length: 512 }, () => ({ ...part, end: 164 })),
+          overlays: [overlay({ id: source.id, first: 0 }, 90000)],
+        }),
+      '겹침 범위 거절',
+      /겹침/
+    )
+    const short = await setEdit(board, multi)
+    trace.multi = await output(short)
+    assert(
+      trace.multi.count === 22 && trace.multi.frames === 3168 && trace.multi.captions.length === 1,
+      '22개 중간 자막 · 22컷'
+    )
+    const start = performance.now()
+    const rev = await setEdit(board, edit)
+    trace.saveMs = Math.round(performance.now() - start)
+    assert((await load()).doc.value.timeline.clips.length === 300, '300컷 저장')
+    trace.long = await output(rev)
+    assert(
+      trace.long.count === 300 && trace.long.frames === 43200 && Math.abs(trace.long.videoSec - 1800) < 0.05,
+      '30분 영상 발행'
+    )
+  }
+  async function editload() {
+    await size(1280, 800)
+    const t = performance.now()
+    await go(6)
+    await el('.video-track')
+    trace.openMs = Math.round(performance.now() - t)
+    const d = await load()
+    assert(
+      count() === 43200 && d.doc.value.timeline.clips.length === 300 && d.delivery.final.frames === 43200,
+      '300컷 재시작'
+    )
+    const start = performance.now()
+    await seek(43199)
+    await until(() => $('.paused-frame')?.naturalWidth > 0, '마지막 정지 화면', 30000)
+    trace.seekMs = Math.round(performance.now() - start)
+    assert(frame() === 43199, '마지막 프레임 탐색')
+    const track = $('.tracks-window')
+    const last = $('.clip-column[data-at="299"] .video-track')
+    const visibleTicks = () =>
+      all('.time-ruler span').filter((s) => {
+        const r = s.getBoundingClientRect(),
+          box = track.getBoundingClientRect()
+        return r.left >= box.left && r.right <= box.right
+      })
+    await until(() => visibleTicks().length >= 3, '끝 구간 눈금 표시')
+    trace.detail = { cutWidth: last.clientWidth, ticks: visibleTicks().map((s) => s.textContent) }
+    assert(
+      last.clientWidth >= 100 && visibleTicks().length >= 3,
+      '세 자리 컷 번호와 타임코드 표시',
+      trace.detail
+    )
+    await click(label('트랙 확대'))
+    await until(() => last.clientWidth >= 200 && visibleTicks().length >= 3, '장편 확대 위치')
+    await click(label('트랙 축소'))
+    await until(
+      () => last.clientWidth === trace.detail.cutWidth && visibleTicks().length >= 3,
+      '장편 축소 위치'
+    )
+    assert(
+      frame() === 43199 &&
+        last.getBoundingClientRect().left >= track.getBoundingClientRect().left &&
+        last.getBoundingClientRect().right <= track.getBoundingClientRect().right + 1,
+      '확대와 축소 후 마지막 컷 유지'
+    )
+    await until(() => last.querySelector('img')?.naturalWidth > 0, '300번째 컷 썸네일')
+    fit('장편 트랙 너비')
+    await snap('long_1280')
+  }
+  async function editfootage() {
+    await size(1280, 800)
+    const board = await matchingBoard()
+    const before = await load()
+    const list = await cut('footage_list')
+    assert(list.includes(testCamera) && !list.includes(names[0]), '이미 검수한 경로 제외', list)
+    await refuse(() => cut('footage_info', { name: '../외부.mp4' }), '작품 외부 경로 거절')
+    await refuse(
+      () => cut('footage_info', { name: '이름을 바꾼 테이크.mp4' }),
+      '이름을 바꾼 생성본 거절',
+      /테이크/
+    )
+    const info = await cut('footage_info', { name: testCamera })
+    const r = { name: info.name, hash: info.hash, start: 5, end: 149, approved: true }
+    for (const [p, n] of [
+      [{ approved: false }, '미확인'],
+      [{ hash: '0'.repeat(64) }, '원본 불일치'],
+      [{ end: 165 }, '원본 초과'],
+    ])
+      await refuse(() => cut('register_footage', { ...r, ...p }), n + ' 거절')
+    await press('촬영 원본', '.source-row')
+    await el('.camera-source select')
+    await write('.camera-source select', testCamera)
+    await until(() => $('.camera-source img')?.naturalWidth > 0, '촬영 영상 표시')
+    await input('촬영 시작', 5)
+    await input('촬영 끝', 149)
+    await click('.camera-source input[type=checkbox]')
+    fit('촬영본 불러오기')
+    await snap('camera_1280')
+    await press('확인한 구간 추가', '.camera-source')
+    await until(() => count() === 308, '확인한 촬영본 삽입')
+    await save()
+    const after = await load()
+    assert(
+      after.versions.length === before.versions.length &&
+        JSON.stringify(after.versions.map((v) => v.results.length)) ===
+          JSON.stringify(before.versions.map((v) => v.results.length)),
+      '발행판과 생성 결과 수 불변'
+    )
+    const s = (await cut('catalog')).list.find((c) => c.camera)
+    assert(
+      s.first === 5 && s.frames === 149 && after.doc.value.timeline.clips.at(-1).take === s.id,
+      '직접 확인 구간 보존'
+    )
+    await refuse(() => cut('frame', { id: s.id, index: 4, strip: false }), '미확인 첫 구간 거절')
+    await refuse(() => cut('waveform', { id: s.id, start: 4, end: 149 }), '미확인 원음 거절')
+    const e = { aspect: '9:16', size: 480, burn: true, clips: [baseClip(s)] }
+    await refuse(() => setEdit(board, { ...e, clips: [baseClip(s, 5, 150)] }), '끝 구간 우회 차단')
+    await refuse(() => setEdit(board, { ...e, overlays: [{ ...overlay(s), start: 0 }] }), '겹침 우회 차단')
+    await seek(184)
+    await key('KeyS', 's', false)
+    assert(count() === 308 && all('.video-track').length === 5 && frame() === 184, '재생 위치에서 분할')
+    await key('KeyZ', 'z')
+    assert(all('.video-track').length === 4, '분할 취소')
+    await shifted('KeyZ', 'z', true)
+    await save()
+    const split = (await load()).doc.value.timeline.clips.slice(-2)
+    assert(
+      split[0].start === 5 && split[0].end === 25 && split[1].start === 25 && split[1].end === 149,
+      '분할 후 동일 시각',
+      split
+    )
+    await key('BracketRight', ']', false)
+    assert(frame() === 307, '마지막 컷 경계')
+    await key('BracketLeft', '[', false)
+    assert(frame() === 184, '분할 경계')
+    const rev = await setEdit(board, {
+      ...e,
+      cues: [{ start: 10, end: 34, text: '촬영 원본', lang: 'ko' }],
+      overlays: [overlay((await cut('catalog')).list[0])],
+    })
+    trace.movie = await output(rev)
+    trace.exchange = await output(rev, 'exchange')
+    trace.evidence = await output(rev, 'evidence')
+    assert(trace.movie.frames === 144, '촬영본 전용 144프레임')
+  }
+  async function editbroken() {
+    await go(6)
+    const state = await load()
+    const c = await cut('catalog')
+    assert(c.invalid === 1 && c.list.every((c) => !c.camera), '변경 촬영 원본 제외')
+    assert(
+      !state.delivery.final && !state.delivery.exchange && !state.delivery.evidence,
+      '손상된 원본의 완성 기록 제외'
+    )
+    await refuse(
+      () => cut('produce', { action: 'final', rev: state.doc.rev, approved: true }),
+      '변경 촬영본 출력 거절'
+    )
+  }
+  async function editpro() {
+    await size(1440, 900)
+    const initial = await load()
+    const board = await matchingBoard()
+    const prior = initial.doc.value.timeline
+    assert(
+      count() === 164 &&
+        prior.clips.length === 3 &&
+        !prior.cues &&
+        initial.doc.rev === (await load()).doc.rev,
+      '기존 0.4.0 편집판 열람 원본 유지'
+    )
+    await panel('자막')
+    await press('독립 자막으로 전환')
+    assert(all('select[aria-label="자막 선택"] option').length === 9, '세 언어 컷 자막 9개 변환')
+    await save()
+    const converted = (await load()).doc.value.timeline
+    assert(
+      converted.cues.length === 9 &&
+        converted.cues.every((v) => [0, 44, 116].includes(v.start) && [44, 116, 164].includes(v.end)),
+      '자막 변환 후 기존 경계 보존',
+      converted.cues
+    )
+    for (let i = 0; i < 9; i++) await press('자막 삭제')
+    await save()
+    await panel('출력')
+    trace.base = await render('final')
+    await seek(60)
+    await panel('자막')
+    await press('자막 추가')
+    await input('자막 시작 프레임', 60)
+    await input('자막 끝 프레임', 80)
+    await input('자막 문구', '한 구절만', 'textarea')
+    const dock = () => $('.assembly-dock').innerText
+    assert(dock().includes('167ms'), '네 음절 20프레임 부족 시간 표시', dock().slice(-170))
+    button('늘리기').scrollIntoView({ block: 'center' })
+    await snap('caption_1440')
+    for (const action of ['줄 나누기', '문구 단축', '늘리기']) {
+      await press(action)
+      const preview = await el('.cue-preview')
+      assert(preview.innerText.includes(action), '교정안 미리보기 · ' + action)
+      await press('교정 취소')
+      assert(
+        $(label('자막 끝 프레임')).value === '80' && $(label('자막 문구')).value === '한 구절만',
+        '교정 취소 · ' + action
+      )
+    }
+    await press('늘리기')
+    await press('교정 적용')
+    assert($(label('자막 끝 프레임')).value === '84', '네 음절 24프레임 적용')
+    await input('자막 끝 프레임', 80)
+    await press('자막 적용')
+    await click(label('자막 마지막으로 이동'))
+    assert(frame() === 79, '자막 마지막 프레임')
+    await click(label('자막 시작으로 이동'))
+    assert(frame() === 60, '자막 첫 프레임')
+    await press('자막 추가')
+    await input('자막 시작 프레임', 65)
+    await input('자막 끝 프레임', 83)
+    await input('자막 문구', '중복', 'textarea')
+    assert(dock().includes('겹칩니다') && button('자막 적용').disabled, '겹친 자막 차단')
+    await press('편집 취소')
+    await save()
+    const timed = (await load()).doc.value.timeline
+    trace.shortEdit = timed
+    assert(
+      timed.clips.length === 3 &&
+        count() === 164 &&
+        timed.cues.length === 1 &&
+        timed.cues[0].start === 60 &&
+        timed.cues[0].end === 80,
+      '164프레임 3컷과 독립 자막 1개'
+    )
+    await panel('출력')
+    trace.short = await render('final')
+    await panel('효과')
+    await seek(0)
+    await el('.fx-peaks')
+    const wave = await cut('waveform', { id: prior.clips[0].take, start: 12, end: 56 })
+    assert(
+      wave.peaks.length === 96 && Math.max(...wave.peaks) > 0 && !wave.silent,
+      '원본 파형 측정',
+      Math.max(...wave.peaks)
+    )
+    trace.peaks = wave.peaks
+    await input('불투명도', 35)
+    await seek(43)
+    await input('불투명도', 100)
+    await seek(20)
+    assert(+$(label('불투명도')).value === 65, '키프레임 중간 보간', $(label('불투명도')).value)
+    await size(1280, 800)
+    fit('효과 편집 1280')
+    await snap('effects_1280')
+    await save()
+    const adjusted = (await load()).doc.value.timeline
+    assert(
+      adjusted.clips[0].motion.length === 2 && adjusted.clips[0].motion[1].at === 43,
+      '키프레임 편집과 저장'
+    )
+    await panel('출력')
+    trace.opacity = await render('final')
+    await seek(55)
+    await panel('효과')
+    await press('겹침 영상 추가')
+    await input('원본 끝', 32)
+    await input('겹침 배율', 35)
+    await input('겹침 위치 X', 18)
+    await input('겹침 불투명도', 85)
+    button('겹침 적용').scrollIntoView({ block: 'center' })
+    await snap('overlay_1280')
+    await press('겹침 적용')
+    await input('영상 페이드 인', 8)
+    await input('영상 페이드 아웃', 6)
+    await input('음향 페이드 인', 16)
+    await input('음향 페이드 아웃', 16)
+    await seek(44)
+    await input('상대 속도', 50)
+    await seek(115)
+    await input('상대 속도', 150)
+    await input('위치 Y', 10)
+    await input('회전', 8)
+    await input('배율', 88)
+    await save()
+    const edit = (await load()).doc.value.timeline
+    trace.effects = edit
+    assert(
+      edit.overlays?.length === 1 &&
+        edit.clips[1].motion?.length === 2 &&
+        edit.clips[1].audioIn === 16 &&
+        edit.clips[1].fadeOut === 6,
+      '겹침과 양끝 페이드 및 속도 저장',
+      edit.clips[1]
+    )
+    await panel('출력')
+    trace.preview = await render('preview')
+    trace.full = await render('final')
+    trace.external = await render('exchange')
+    trace.proof = await render('evidence')
+    assert(trace.full.frames === 164 && trace.preview.frames === 164, '가편집과 최종 길이 동일')
+    await refuse(
+      () => setEdit(board, { ...edit, cues: [...edit.cues, ...edit.cues] }),
+      '동일 언어 중복 저장 거절',
+      /겹칩니다/
+    )
+    await refuse(
+      () => setEdit(board, { ...edit, overlays: [...edit.overlays, ...edit.overlays] }),
+      '두 겹침 영상 동시 재생 거절',
+      /겹침/
+    )
+    const speed = structuredClone(edit)
+    speed.clips[1].motion[0].speed = 401
+    await refuse(() => setEdit(board, speed), '속도 범위 초과 거절', /키프레임/)
+  }
+  async function editresume() {
+    await size(1440, 900)
+    await go(6)
+    const d = await load(),
+      v = d.doc.value.timeline
+    assert(
+      count() === 164 &&
+        v.clips.length === 3 &&
+        v.cues.length === 1 &&
+        v.cues[0].text === '한 구절만' &&
+        v.overlays.length === 1 &&
+        v.clips[0].motion[0].opacity === 35,
+      '저장 자막과 효과 복원'
+    )
+    assert(
+      d.delivery.preview && d.delivery.final && d.delivery.evidence && d.delivery.exchange,
+      '완성본과 인계 파일 복원'
+    )
+    await movieCheck('final')
+    await panel('자막')
+    await seek(60)
+    fit('자막 편집 1440')
+    await snap('resume_1440')
+  }
+  async function edittail() {
+    await size(1440, 900)
+    const initial = await load()
+    const old = initial.doc.value.timeline
+    const s = (await cut('catalog')).list[0]
+    assert(
+      s?.first === 12 && s.frames === 60 && old.clips[0].end === 72,
+      '구형 잠금은 공통 구간만 허용, 원본 불변',
+      [s?.first, s?.frames, old.clips[0].end]
+    )
+    assert(!initial.delivery.final, '과거 초과 완성본 제외')
+    const board = await matchingBoard()
+    assert($('.assembly-alert') && count() === 60, '초과 컷 자동 수정 금지와 안내')
+    await refuse(() => cut('frame', { id: s.id, index: 60, strip: false }), '미확인 원본 프레임 제외')
+    for (const action of ['preview', 'final', 'exchange'])
+      await refuse(
+        () => cut('produce', { rev: initial.doc.rev, action, approved: true }),
+        '이전 편집판 초과 출력 차단 · ' + action,
+        /05/
+      )
+    await schedule('folder')
+    const backup = await schedule('backup')
+    const prior = backup.backups.find((b) => b.id.includes('_manual_'))
+    assert(prior, '구형 초과 편집판 사본')
+    const e = { ...old, clips: [baseClip(s)] }
+    await refuse(() => setEdit(board, { ...e, clips: [baseClip(s, 12, 61)] }), '원본 끝 우회 거절', /05/)
+    await refuse(
+      () => setEdit(board, { ...e, overlays: [{ ...overlay(s, 0), start: 48, end: 64 }] }),
+      '겹침에 미확인 구간 거절',
+      /05/
+    )
+    await refuse(() => setEdit(board, { ...e, clips: [baseClip(s, 11, 60)] }), '앞 12프레임 보호', /12/)
+    await go(5)
+    await select(0)
+    await el('.review-tail')
+    const lock = async () => {
+      await click('.take-lock')
+      await confirm()
+      await dismiss()
+      await wait(300)
+    }
+    const choose = async (name) => {
+      await click(label(name))
+      await press('판정 저장')
+      await idle()
+      await dismiss()
+      await until(() => !$('.take-lock')?.disabled, '재잠금 준비')
+      await lock()
+    }
+    await lock()
+    await el('.review-tail')
+    const meta = await take('inspect', { id: s.id })
+    assert(meta.left === 60 && meta.right === 72 && meta.count === 60, '60 대 72 실제 원본')
+    const scores = {
+      consistency: 4,
+      reality_coherence: 4,
+      controllability: 4,
+      notes: [],
+      comment: '격리 시험',
+    }
+    const rec = { id: s.id, proof: meta.proof, scores, status: 'passed' }
+    await refuse(() => take('record', rec), '결정 없는 채택 거절', /선택/)
+    await refuse(
+      () => take('record', { ...rec, tail: { choice: 'include', frame: 71, receipt: '검증되지 않음' } }),
+      '최종 프레임 확인 없는 채택 거절'
+    )
+    assert($(label('확인 후 포함')).disabled, '열람 전 포함 불가')
+    await choose('끝부분 제외')
+    const excluded = (await cut('catalog')).list[0]
+    assert(excluded.frames === 60 && excluded.first === 12, '앞부분과 끝부분 제외 후 48프레임')
+    trace.excluded = await output(await setEdit(board, e))
+    const state = await agenda()
+    await refuse(
+      () => schedule('restore', { id: prior.id, stamp: state.stamp, rev: state.rev, approved: true }),
+      '미확인 구간 있는 사본 복구 거절',
+      /05/
+    )
+    assert(
+      (await load()).doc.rev === state.rev && (await cut('latest')).final.hash === trace.excluded.hash,
+      '복구 거절 후 제외본 유지'
+    )
+    await lock()
+    await press('결과 끝 보기')
+    await until(() => $('.review-tail')?.dataset.seen === 'true', '마지막 프레임 확인')
+    assert(
+      $('.proof-pair').dataset.frame === '71' && $('.proof-pair').dataset.paired === 'false',
+      '71번 원본만 확인'
+    )
+    $('.review-tail').scrollIntoView({ block: 'center' })
+    fit('끝부분 검수')
+    await snap('tail_1440')
+    await choose('확인 후 포함')
+    const included = (await cut('catalog')).list[0]
+    assert(included.frames === 72 && included.first === 12, '앞 12프레임만 제외')
+    const unlock = await agenda()
+    const restored = await schedule('restore', {
+      id: prior.id,
+      stamp: unlock.stamp,
+      rev: unlock.rev,
+      approved: true,
+    })
+    assert(
+      restored.rev > state.rev && (await load()).doc.value.timeline.clips[0].end === 72,
+      '끝부분 승인 후 동일 사본 복구 허용'
+    )
+    const rev = await setEdit(board, { ...e, clips: [baseClip(included)] })
+    trace.included = await output(rev)
+    trace.exchange = await output(rev, 'exchange')
+    trace.evidence = await output(rev, 'evidence')
+    assert(trace.excluded.frames === 48 && trace.included.frames === 60, '제외와 포함 결정 출력')
+  }
+  async function editstart() {
+    await size(1280, 800)
+    await go(6)
+    assert(
+      (await load()).versions.length === 0 && !(await cut('catalog')).list.length,
+      '발행 이력 없는 빈 작품'
+    )
+    await press('촬영 원본', '.source-row')
+    await until(() => $('.camera-source img')?.naturalWidth > 0, '첫 영상 미리보기')
+    await click('.camera-source input[type=checkbox]')
+    await press('확인한 구간 추가', '.camera-source')
+    await until(() => count() === 164, '촬영 원본으로 시작')
+    await save()
+    await seek(31)
+    await key('KeyJ', 'j')
+    await chat('31프레임에서 분할해줘')
+    await el('#proceed')
+    assert(all('.video-track').length === 1, '명령 확인 전 한 컷 유지')
+    await confirm()
+    await until(() => all('.video-track').length === 2, '로컬 분할 명령 적용')
+    await chat('/구간자막 19 43 첫 장면')
+    await el('#proceed')
+    await confirm()
+    await key('KeyJ', 'j')
+    await wait(300)
+    await save()
+    const { doc, versions } = await load()
+    assert(
+      !versions.length && doc.value.timeline.clips.length === 2 && doc.value.timeline.cues[0].start === 19,
+      '발행 없이 촬영본과 자막 저장'
+    )
+    await panel('출력')
+    await seek(31)
+    trace.final = await render('final')
+    assert(frame() === 31 && trace.final.frames === 164, '직접 출력 후 재생 위치 유지', frame())
+    await panel('자막')
+    await snap('first_1280')
+  }
+  async function editfx() {
+    await size(1440, 900)
+    const board = await matchingBoard()
+    const sources = (await cut('catalog')).list
+    const main = baseClip(sources[1], 0, 72)
+    const e = { aspect: '9:16', size: 480, burn: true, cues: [], clips: [main] }
+    trace.plain = await output(await setEdit(board, e))
+    const speed = [motion(0, 100, { speed: 50 }), motion(71, 100, { speed: 150 })]
+    trace.speed = await output(await setEdit(board, { ...e, clips: [{ ...main, motion: speed }] }))
+    const over = overlay(sources[0], 22)
+    trace.over = await output(await setEdit(board, { ...e, overlays: [over] }))
+    const e2 = { ...e, clips: [baseClip(sources[1], 0, 36), baseClip(sources[1], 36, 72)] }
+    const cues = [
+      { lang: 'ko', text: '첫째 줄\n둘째 줄', start: 24, end: 48 },
+      { lang: 'en', text: 'Across', start: 24, end: 48 },
+      { lang: 'ja', text: '確認', start: 24, end: 48 },
+    ]
+    const rev = await setEdit(board, { ...e2, cues })
+    trace.cross = await output(rev)
+    trace.crossMix = await output(rev, 'exchange')
+    assert(
+      trace.cross.captions.length === 3 && trace.cross.frames === 72,
+      '두 컷을 잇는 한영일, 한국어 두 줄'
+    )
+    const fade = await setEdit(board, { ...e, clips: [{ ...main, audioIn: 24, audioOut: 24 }] })
+    trace.fadeMix = await output(fade, 'exchange')
+    trace.fade = await output(fade)
+    await refuse(() => setEdit(board, { ...e, cues: [{ ...cues[0], end: 73 }] }), '자막 범위 밖 저장 거절')
+    await refuse(
+      () => setEdit(board, { ...e, clips: [{ ...main, motion: [speed[1], speed[0]] }] }),
+      '키프레임 역순 거절'
+    )
+    trace.silent = await cut('waveform', { id: sources[2].id, start: 0, end: 48 })
+    assert(trace.silent.silent && trace.silent.peaks.every((v) => !v), '원본 무음 파형 판정')
+    const many = { ...e, clips: Array.from({ length: 9 }, (_, i) => baseClip(sources[1], i, i + 13)) }
+    trace.unique = await output(await setEdit(board, many))
+    assert(trace.unique.reusedParts === 0 && trace.unique.frames === 117, '서로 다른 9개 부분 재사용 방지')
+  }
   await {
+    editfx,
+    editstart,
+    editpro,
+    editresume,
+    edittail,
+    editlong,
+    editscale: editlong,
+    editload,
+    editfootage,
+    editbroken,
     editupgrade,
     editprep,
     editlock,

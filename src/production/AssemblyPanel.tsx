@@ -13,6 +13,7 @@ import {
   Plus,
   Redo2,
   ScanText,
+  Scissors,
   Settings2,
   Trash2,
   X,
@@ -43,7 +44,9 @@ import {
   type Span,
 } from './timeline'
 
-export type Panel = '편집' | '대사' | '자막' | '출력'
+import { CueEditor } from './CueEditor'
+import { EffectsPanel } from './EffectsPanel'
+export type Panel = '편집' | '대사' | '자막' | '효과' | '출력'
 type Props = {
   catalog: Catalog
   assembly: Assembly
@@ -52,6 +55,7 @@ type Props = {
   panel: Panel
   setPanel: (p: Panel) => void
   change: (builder: (v: Assembly) => void, group?: string) => void
+  split: () => void
   move: (from: number, to: number, operation?: 'remove' | 'copy') => void
   replace: (s: Source) => void
   produce: (key: Product) => void
@@ -345,7 +349,8 @@ function Deliver({
   const { voice } = catalog
   const canSpeak = assembly.clips.some((c) => c.script.trim())
   const restricted = catalog.list.some(
-    (s) => draftOnly(s.model) && assembly.clips.some((c) => c.take === s.id)
+    (s) =>
+      draftOnly(s.model) && [...assembly.clips, ...(assembly.overlays ?? [])].some((c) => c.take === s.id)
   )
   const listenNow = () => {
     if (!final) return
@@ -458,7 +463,10 @@ function Deliver({
         </button>
       </Group>
       <Group title="외부 편집과 증적">
-        <p>외부 편집본에는 원본을 찾기 위한 로컬 경로가 들어갑니다. 혼합 음성과 자막도 함께 저장합니다.</p>
+        <p>
+          외부 편집본에는 원본 컷과 로컬 경로, 혼합 음성, 자막 파일이 들어갑니다. 효과와 겹침 영상은
+          상세편집.json에 따로 저장합니다. 같은 화면이 필요하면 최종 영상을 사용하세요.
+        </p>
         <button className="btn" data-produce="exchange" onClick={() => produce('exchange')}>
           <Download size={15} />
           OTIO · FCPXML 내보내기
@@ -490,7 +498,7 @@ export function AssemblyPanel(props: Props) {
   return (
     <>
       <Segments
-        options={['편집', '대사', '자막', '출력']}
+        options={['편집', '대사', '자막', '효과', '출력']}
         value={panel}
         choose={setPanel}
         label="타임라인 설정"
@@ -527,12 +535,15 @@ export function AssemblyPanel(props: Props) {
                   {!source && <option value={clip.take}>원본 확인 필요</option>}
                   {catalog.list.map((s) => (
                     <option disabled={!playable(s)} key={s.id} value={s.id}>
-                      {s.label} · {s.code} · v{pad(s.version)}
+                      {s.label} · {s.camera ? '촬영 원본' : s.code + ' · v' + pad(s.version)}
                     </option>
                   ))}
                 </select>
                 {panel === '편집' && (
                   <>
+                    {(!!assembly.cues?.length || !!assembly.overlays?.length) && (
+                      <p>컷을 옮기거나 트림해도 독립 자막과 겹침 영상은 원래 시각에 남습니다.</p>
+                    )}
                     <div className="row between clip-actions">
                       <IconButton
                         label="컷 앞으로"
@@ -549,8 +560,15 @@ export function AssemblyPanel(props: Props) {
                         <ArrowRight />
                       </IconButton>
                       <IconButton
+                        label="재생 위치에서 분할 (S)"
+                        disabled={hit.source === clip.start || assembly.clips.length >= 512}
+                        onClick={props.split}
+                      >
+                        <Scissors />
+                      </IconButton>
+                      <IconButton
                         label="컷 복제"
-                        disabled={assembly.clips.length >= 64}
+                        disabled={assembly.clips.length >= 512}
                         onClick={() => move(hit.index, hit.index + 1, 'copy')}
                       >
                         <Copy />
@@ -564,7 +582,7 @@ export function AssemblyPanel(props: Props) {
                     </div>
                     {source && (
                       <p>
-                        {source.model} · {source.width} × {source.height} · {source.frames} f
+                        {source.model} · {source.width} × {source.height} · {source.frames - source.first} f
                       </p>
                     )}
                   </>
@@ -588,7 +606,12 @@ export function AssemblyPanel(props: Props) {
                       </button>
                     }
                   >
-                    {source.first > 0 && (
+                    {source.camera && (
+                      <p>
+                        직접 확인한 구간 {source.first} ~ {source.frames} f
+                      </p>
+                    )}
+                    {!source.camera && source.first > 0 && (
                       <p className="cut-reference">참조 앞컷 0.5초 · 12프레임 자동 제외</p>
                     )}
                     <Numeric
@@ -675,7 +698,25 @@ export function AssemblyPanel(props: Props) {
                   seek={(n) => seek(hit.start + n - clip.start)}
                 />
               )}
+              {panel === '효과' && (
+                <EffectsPanel
+                  assembly={assembly}
+                  hit={hit}
+                  catalog={catalog}
+                  change={change}
+                  seek={seek}
+                  frame={hit.start + hit.source - clip.start}
+                />
+              )}
               {panel === '자막' && (
+                <CueEditor
+                  assembly={assembly}
+                  frame={hit.start + hit.source - clip.start}
+                  seek={seek}
+                  change={change}
+                />
+              )}
+              {panel === '자막' && !assembly.cues && (
                 <Group
                   title="언어별 자막"
                   extra={

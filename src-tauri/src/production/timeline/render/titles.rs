@@ -1,0 +1,244 @@
+//! One absolute cue list for both SRT and the offscreen text renderer.
+use super::*;
+use std::{
+    collections::BTreeMap,
+    ffi::{c_char, CString},
+    fmt::Write as _,
+};
+
+const LANGS: [&str; 3] = ["ko", "en", "ja"];
+pub(super) type Title<'a> = (u32, [&'a str; 3]);
+
+struct Line<'a> {
+    start: u32,
+    end: u32,
+    text: &'a str,
+}
+
+#[derive(Default)]
+pub(super) struct Tracks<'a>([Vec<Line<'a>>; 3]);
+
+impl<'a> Tracks<'a> {
+    pub(super) fn new(edit: &'a plan::Edit) -> Res<Self> {
+        let mut tracks = Self::default();
+        if let Some(cues) = &edit.cues {
+            for cue in cues {
+                let lang = LANGS
+                    .iter()
+                    .position(|&lang| lang == cue.lang)
+                    .ok_or(INVALID)?;
+                tracks.0[lang].push(Line {
+                    start: cue.start,
+                    end: cue.end,
+                    text: &cue.text,
+                });
+            }
+            for track in &mut tracks.0 {
+                track.sort_unstable_by_key(|cue| cue.start);
+            }
+        } else {
+            let mut start = 0u32;
+            for clip in &edit.clips {
+                let end = start.checked_add(clip.len()).ok_or(INVALID)?;
+                for (track, text) in tracks.0.iter_mut().zip(&clip.captions) {
+                    let text = text.trim();
+                    if !text.is_empty() {
+                        track.push(Line { start, end, text });
+                    }
+                }
+                start = end;
+            }
+        }
+        Ok(tracks)
+    }
+
+    // Record only changes to the three visible lines. Blank states explicitly
+    // clear the preceding PNG. Cues spanning a cut resume on local frame zero.
+    pub(super) fn states(&self, start: u32, end: u32) -> Vec<Title<'a>> {
+        let mut changes = BTreeMap::<u32, [Option<&str>; 3]>::new();
+        for (lang, track) in self.0.iter().enumerate() {
+            let first = track.partition_point(|c| c.end <= start);
+            for c in track[first..].iter().take_while(|c| c.start < end) {
+                changes.entry(c.start.saturating_sub(start)).or_default()[lang] = Some(c.text);
+                if c.end < end {
+                    changes.entry(c.end - start).or_default()[lang] = Some("");
+                }
+            }
+        }
+        let mut visible = [""; 3];
+        let mut states = Vec::with_capacity(changes.len());
+        for (at, changes) in changes {
+            let previous = visible;
+            for (line, change) in visible.iter_mut().zip(changes) {
+                if let Some(text) = change {
+                    *line = text;
+                }
+            }
+            if visible != previous {
+                states.push((at, visible));
+            }
+        }
+        states
+    }
+}
+
+fn stamp(frame: u32) -> String {
+    let ms = (u64::from(frame) * 1000 + 12) / 24;
+    format!(
+        "{:02}:{:02}:{:02},{:03}",
+        ms / 3600000,
+        ms / 60000 % 60,
+        ms / 1000 % 60,
+        ms % 1000
+    )
+}
+
+fn srt(track: &[Line<'_>]) -> String {
+    let mut s = String::new();
+    for (i, c) in track.iter().enumerate() {
+        write!(
+            s,
+            "{}\r\n{} --> {}\r\n",
+            i + 1,
+            stamp(c.start),
+            stamp(c.end)
+        )
+        .expect("writing to String");
+        for line in c.text.lines() {
+            s.push_str(line);
+            s.push_str("\r\n");
+        }
+        s.push_str("\r\n");
+    }
+    s
+}
+
+pub(super) fn write(plan: &Plan, path: &Path) -> Res<Vec<String>> {
+    let tracks = Tracks::new(&plan.edit)?;
+    let mut files = Vec::new();
+    for (lang, track) in LANGS.into_iter().zip(tracks.0) {
+        if !track.is_empty() {
+            let name = format!("자막.{lang}.srt");
+            write_new(&path.join(&name), srt(&track).as_bytes())?;
+            files.push(name);
+        }
+    }
+    Ok(files)
+}
+
+extern "C" {
+    fn ys_caption(
+        path: *const c_char,
+        width: i32,
+        height: i32,
+        ko: *const c_char,
+        en: *const c_char,
+        ja: *const c_char,
+    ) -> i32;
+}
+
+pub(super) fn caption(path: &Path, width: u32, height: u32, cues: &[&str; 3]) -> Res<()> {
+    let p = CString::new(path.to_str().ok_or(DENIED)?).map_err(msg)?;
+    let [ko, en, ja] = cues.map(CString::new);
+    let (ko, en, ja) = (ko.map_err(msg)?, en.map_err(msg)?, ja.map_err(msg)?);
+    let width = i32::try_from(width).map_err(msg)?;
+    let height = i32::try_from(height).map_err(msg)?;
+    // SAFETY: All four NUL-terminated strings live through the synchronous
+    // ImageIO call. The native renderer checks the bitmap dimensions.
+    let code = unsafe {
+        ys_caption(
+            p.as_ptr(),
+            width,
+            height,
+            ko.as_ptr(),
+            en.as_ptr(),
+            ja.as_ptr(),
+        )
+    };
+    match code {
+        1 => Ok(()),
+        -1 => Err("안전 영역에 비해 자막이 깁니다. 문장을 줄이거나 SRT로만 출력하세요.".into()),
+        _ => Err("자막을 배치할 수 없습니다.".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subtitle_time_uses_absolute_frames() {
+        assert_eq!(stamp(1), "00:00:00,042");
+        assert_eq!(stamp(23), "00:00:00,958");
+        assert_eq!(stamp(86400), "01:00:00,000");
+    }
+
+    #[test]
+    fn independent_cue_crosses_cut_and_blanks_at_exclusive_end() {
+        let mut edit = super::super::tests::edit(&[48, 24, 92]);
+        edit.cues = Some(
+            serde_json::from_value(json!([
+                {"lang":"ko","start":60,"end":80,"text":"한 구절만"}
+            ]))
+            .unwrap(),
+        );
+        let tracks = Tracks::new(&edit).unwrap();
+        assert_eq!(edit.frames(), 164);
+        assert_eq!(edit.clips.len(), 3);
+        assert_eq!(
+            srt(&tracks.0[0]),
+            "1\r\n00:00:02,500 --> 00:00:03,333\r\n한 구절만\r\n\r\n"
+        );
+        assert!(tracks.states(0, 48).is_empty());
+        assert_eq!(tracks.states(48, 72), [(12, ["한 구절만", "", ""])]);
+        assert_eq!(
+            tracks.states(72, 164),
+            [(0, ["한 구절만", "", ""]), (8, ["", "", ""])]
+        );
+    }
+
+    #[test]
+    fn explicit_empty_cues_replace_all_legacy_captions() {
+        let mut edit = super::super::tests::edit(&[1, 23]);
+        edit.clips[1].captions[0] = "첫 줄".into();
+        let old = Tracks::new(&edit).unwrap();
+        assert_eq!(
+            srt(&old.0[0]),
+            "1\r\n00:00:00,042 --> 00:00:01,000\r\n첫 줄\r\n\r\n"
+        );
+        edit.cues = Some(vec![]);
+        let empty = Tracks::new(&edit).unwrap();
+        assert!(empty.0.iter().all(Vec::is_empty));
+        assert!(empty.states(0, 24).is_empty());
+    }
+
+    #[test]
+    fn contiguous_and_concurrent_cues_keep_newlines_and_separate_srt_numbers() {
+        let mut edit = super::super::tests::edit(&[24]);
+        edit.cues = Some(
+            serde_json::from_value(json!([
+                {"lang":"ko","start":12,"end":24,"text":"둘"},
+                {"lang":"ja","start":11,"end":13,"text":"一"},
+                {"lang":"en","start":0,"end":1,"text":"A\nB"},
+                {"lang":"ko","start":0,"end":12,"text":"하나"}
+            ]))
+            .unwrap(),
+        );
+        let tracks = Tracks::new(&edit).unwrap();
+        assert_eq!(
+            tracks.states(0, 24),
+            [
+                (0, ["하나", "A\nB", ""]),
+                (1, ["하나", "", ""]),
+                (11, ["하나", "", "一"]),
+                (12, ["둘", "", "一"]),
+                (13, ["둘", "", ""])
+            ]
+        );
+        assert_eq!(
+            srt(&tracks.0[1]),
+            "1\r\n00:00:00,000 --> 00:00:00,042\r\nA\r\nB\r\n\r\n"
+        );
+        assert!(srt(&tracks.0[0]).ends_with("2\r\n00:00:00,500 --> 00:00:01,000\r\n둘\r\n\r\n"));
+    }
+}

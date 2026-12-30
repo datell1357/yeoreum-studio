@@ -540,3 +540,79 @@
 .scan-note time {
   font-family: var(--mono);
 }
+.proof-pair[data-tail='true'] figcaption b,
+.tail-transport strong,
+.proof-sample[data-tail='true']:not([aria-current='true']) {
+  color: #ffc085;
+}
+.proof-sample[data-tail='true']:not([aria-current='true']) span::after {
+  border-style: dashed;
+  border-color: #bc915e;
+}
+.tail-transport,
+.tail-transport button,
+.review-tail button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  min-width: 0;
+}
+.tail-transport button,
+.review-tail button {
+  border-radius: 5px;
+  min-height: 32px;
+  padding: 0 8px;
+  background: var(--input);
+  color: var(--soft);
+  border: 1px solid var(--stroke);
+  transition:
+    background 0.14s,
+    color 0.14s;
+}
+.review-tail {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+.review-tail button {
+  justify-content: space-between;
+  min-height: 40px;
+  flex-wrap: wrap;
+  white-space: normal;
+}
+.review-tail small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.review-tail button:disabled {
+  opacity: 1;
+  color: var(--muted);
+  border-color: var(--line);
+}
+.tail-transport button:hover,
+.review-tail button:enabled:hover {
+  background: var(--raised);
+  color: var(--ink);
+}
+.review-tail button[aria-pressed='true'] {
+  background: #382f20;
+  color: var(--action);
+  border-color: #9a7834;
+}
+.tail-transport button:focus-visible,
+.review-tail button:focus-visible {
+  outline: 2px solid var(--action);
+  outline-offset: 2px;
+}
+@container review (max-width: 570px) {
+  .strip-head:has(.tail-transport),
+  .tail-transport {
+    flex-wrap: wrap;
+    height: auto;
+    padding-bottom: 8px;
+  }
+}

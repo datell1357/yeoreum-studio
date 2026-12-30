@@ -1,6 +1,10 @@
 use super::*;
+mod motion;
+mod parts;
+mod titles;
+use parts::Part;
 use std::{
-    ffi::{c_char, CString},
+    fmt::Write as _,
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -54,9 +58,12 @@ impl Job<'_> {
         Ok(cmd)
     }
     pub fn execute(&self, cmd: &mut Command, error: &str) -> Res<()> {
+        self.run(cmd, error, Stdio::null())
+    }
+    fn run(&self, cmd: &mut Command, error: &str, stdout: Stdio) -> Res<()> {
         self.check()?;
         let mut child = cmd
-            .stdout(Stdio::null())
+            .stdout(stdout)
             .stderr(if cfg!(feature = "app-qa") {
                 Stdio::inherit()
             } else {
@@ -102,10 +109,26 @@ impl Job<'_> {
             "-enable_drefs",
             "0",
         ]);
+        cmd.args([
+            "-show_data_hash",
+            "sha256",
+            "-show_entries",
+            "stream=codec_type,codec_name,width,height,avg_frame_rate,pix_fmt,sample_rate,\
+             channels,nb_frames,nb_read_frames,start_time,duration,extradata_hash",
+            "-of",
+            "json",
+        ]);
         if count {
-            cmd.arg("-count_frames");
+            // Full decoding of the finished movie may take minutes. Keep the
+            // same cancellation and timeout guarantees as the encoder.
+            let report = self.dir.join("decoded.json");
+            let file = fs::File::create_new(&report).map_err(|_| PROBE)?;
+            self.run(cmd.arg("-count_frames").arg(path), PROBE, file.into())?;
+            let bytes = fs::read(&report).map_err(|_| PROBE)?;
+            return serde_json::from_slice(&bytes).map_err(|_| PROBE.into());
         }
-        let result=cmd.args(["-show_entries","stream=codec_type,codec_name,width,height,avg_frame_rate,pix_fmt,sample_rate,channels,nb_frames,nb_read_frames,start_time,duration","-of","json"]).arg(path).output().map_err(|_|PROBE)?;
+        let result = cmd.arg(path).output().map_err(|_| PROBE)?;
+        self.check()?;
         if !result.status.success() {
             return Err(PROBE.into());
         }
@@ -113,39 +136,250 @@ impl Job<'_> {
     }
 }
 
-extern "C" {
-    fn ys_caption(
-        path: *const c_char,
-        width: i32,
-        height: i32,
-        ko: *const c_char,
-        en: *const c_char,
-        ja: *const c_char,
-    ) -> i32;
+#[derive(Clone, Copy)]
+struct Output {
+    w: u32,
+    h: u32,
+    bitrate: &'static str,
 }
-fn caption(path: &Path, width: u32, height: u32, cues: &[String; 3]) -> Res<()> {
-    let p = CString::new(path.to_str().ok_or(DENIED)?).map_err(msg)?;
-    let text = cues
-        .iter()
-        .map(|s| CString::new(s.trim()))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(msg)?;
-    // The strings and destination are kept alive until ImageIO finishes.
-    let code = unsafe {
-        ys_caption(
-            p.as_ptr(),
-            width as i32,
-            height as i32,
-            text[0].as_ptr(),
-            text[1].as_ptr(),
-            text[2].as_ptr(),
-        )
-    };
-    match code {
-        1 => Ok(()),
-        -1 => Err("안전 영역에 비해 자막이 깁니다. 문장을 줄이거나 SRT로만 출력하세요.".into()),
-        _ => Err("자막을 배치할 수 없습니다.".into()),
+
+fn seconds(stream: &Value) -> Res<f64> {
+    stream["duration"]
+        .as_str()
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s > 0.)
+        .ok_or_else(|| PROBE.into())
+}
+
+impl Output {
+    fn check_video(self, v: &Value, frames: u32, decoded: bool) -> Res<()> {
+        let count = |key: &str| v[key].as_str().and_then(|s| s.parse::<u32>().ok());
+        if v["codec_name"] != "h264"
+            || v["width"] != self.w
+            || v["height"] != self.h
+            || v["avg_frame_rate"] != "24/1"
+            || count("nb_frames") != Some(frames)
+            || (decoded && count("nb_read_frames") != Some(frames))
+            || (seconds(v)? - f64::from(frames) / 24.).abs() > 0.001
+        {
+            return Err(PROBE.into());
+        }
+        Ok(())
     }
+}
+
+fn audio_input(cmd: &mut Command, wav: &Path) {
+    cmd.args([
+        "-threads",
+        "1",
+        "-protocol_whitelist",
+        "file",
+        "-f",
+        "wav",
+        "-i",
+    ])
+    .arg(wav);
+}
+
+fn audio_output(cmd: &mut Command) {
+    cmd.args(["-c:a", "aac", "-ar", "48000", "-b:a", "192k"]);
+}
+
+fn source_filter(input: usize, start: u32, end: u32) -> String {
+    // Match the review clock before selecting the half-open source interval.
+    // Allow a fractional final frame, but never take a frame past the approved end.
+    format!(
+        "[{input}:v:0]setpts=PTS-STARTPTS,fps=24:eof_action=pass,\
+        trim=start_frame={start}:end_frame={end},setpts=N"
+    )
+}
+
+fn fit(w: u32, h: u32) -> String {
+    format!(",scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1")
+}
+
+fn picture(part: &Part, input: usize, output: Output) -> String {
+    let Output { w, h, .. } = output;
+    let clip = part.clip;
+    let mut filter = source_filter(input, clip.start, clip.end);
+    filter.push_str(&motion::retime(clip));
+    filter.push_str(&fit(w, h));
+    write!(
+        filter,
+        ",pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p"
+    )
+    .expect("writing to String");
+    motion::transform(&mut filter, clip, input, w, h);
+    // A dense overlay track may have forced a split inside a clip. Keep motion
+    // and fades on the original clip clock until the piece is selected.
+    if part.frames != clip.len() {
+        write!(
+            filter,
+            ",trim=start_frame={}:end_frame={},setpts=N",
+            part.offset,
+            part.offset + part.frames
+        )
+        .expect("writing to String");
+    }
+    filter
+}
+
+fn overlay(filter: &mut String, layer: &plan::Overlay, input: usize, output: Output) {
+    let at = layer.at;
+    let end = at + (layer.end - layer.start);
+    let size = |n: u32| ((n * layer.scale + 100) / 200) * 2;
+    let trim = source_filter(input, layer.start, layer.end);
+    let scale = fit(size(output.w), size(output.h));
+    write!(
+        filter,
+        "[under{input}];{trim}{scale},setsar=1,format=yuva420p"
+    )
+    .expect("writing to String");
+    if layer.opacity != 100 {
+        write!(filter, ",lut=a='val*{}/100'", layer.opacity).expect("writing to String");
+    }
+    write!(
+        filter,
+        ",setpts=N+{at}[over{input}];[under{input}][over{input}]\
+        overlay=x='(W-w)/2+W*({})/100':y='(H-h)/2+H*({})/100':\
+        eof_action=pass:repeatlast=0:enable='gte(n,{at})*lt(n,{end})',format=yuv420p",
+        layer.x, layer.y
+    )
+    .expect("writing to String");
+}
+
+fn burn(
+    ctx: &Job,
+    cmd: &mut Command,
+    filter: &mut String,
+    part: &Part,
+    input: usize,
+    output: Output,
+) -> Res<()> {
+    // One image sequence per piece, independent of the cue count. Neither
+    // user text nor a user path is interpreted as part of a filter expression.
+    let name = format!("title{}-{}", part.index, part.offset);
+    let mut pts = Vec::with_capacity(part.titles.len() + 1);
+    for (i, (at, lines)) in part.titles.iter().enumerate() {
+        ctx.check()?;
+        let png = ctx.dir.join(format!("{name}-{i:05}.png"));
+        titles::caption(&png, output.w, output.h, lines)
+            .map_err(|e| format!("{}번 컷 · {e}", part.index + 1))?;
+        pts.push(*at);
+    }
+    pts.push(part.frames);
+    cmd.args([
+        "-threads",
+        "1",
+        "-protocol_whitelist",
+        "file",
+        "-f",
+        "image2",
+        "-framerate",
+        "24",
+        "-start_number",
+        "0",
+        "-i",
+    ])
+    .arg(format!("{name}-%05d.png"));
+    write!(
+        filter,
+        "[pic{input}];[{input}:v:0]setpts='{}'[text{input}];\
+        [pic{input}][text{input}]overlay=0:0:eof_action=repeat:repeatlast=1,format=yuv420p",
+        motion::timestamps(&pts)
+    )
+    .expect("writing to String");
+    Ok(())
+}
+
+fn encode(
+    ctx: &Job,
+    plan: &Plan,
+    parts: &[Part],
+    output: Output,
+    wav: Option<&Path>,
+    result: &Path,
+) -> Res<()> {
+    let first = parts.first().ok_or(INVALID)?;
+    let mut cmd = ctx.encoder()?;
+    let mut graph = String::new();
+    let mut splice = String::new();
+    let mut input = 0;
+    for (i, part) in parts.iter().enumerate() {
+        ctx.check()?;
+        let source = plan.sources.get(&part.clip.take).ok_or(CHANGED)?;
+        movie_input(&mut cmd, &source.take.path);
+        graph.push_str(&picture(part, input, output));
+        input += 1;
+        for layer in &part.layers {
+            let source = plan.sources.get(&layer.take).ok_or(CHANGED)?;
+            movie_input(&mut cmd, &source.take.path);
+            overlay(&mut graph, layer, input, output);
+            input += 1;
+        }
+        if !part.titles.is_empty() {
+            burn(ctx, &mut cmd, &mut graph, part, input, output)?;
+            input += 1;
+        }
+        write!(graph, "[v{i}];").expect("writing to String");
+        write!(splice, "[v{i}]").expect("writing to String");
+    }
+    // Rebuild the time base from output frame indices, including one-frame edits.
+    write!(
+        graph,
+        "{splice}concat=n={}:v=1:a=0,settb=1/24,setpts=N",
+        parts.len()
+    )
+    .expect("writing to String");
+    if let Some(wav) = wav {
+        audio_input(&mut cmd, wav);
+    } else {
+        // Normalize only separately encoded pieces to keep the AVC headers
+        // compatible across different source tags and generated mattes.
+        graph.push_str(
+            ",scale=out_color_matrix=bt709:out_range=tv:out_primaries=bt709:out_transfer=bt709",
+        );
+    }
+    graph.push_str("[out]");
+    // Keep large time maps out of argv. The script contains generated numbers
+    // and fixed labels only, and the job directory is private.
+    let script = ctx
+        .dir
+        .join(format!("video-{}-{}.filter", first.index, first.offset));
+    write_new(&script, graph.as_bytes())?;
+    cmd.arg("-/filter_complex")
+        .arg(&script)
+        .args(["-map", "[out]"]);
+    if wav.is_some() {
+        cmd.args(["-map", &format!("{input}:a:0")]);
+    } else {
+        // No reordered pictures across independently encoded piece boundaries.
+        cmd.args(["-bf", "0", "-video_track_timescale", "24000"]);
+    }
+    cmd.args([
+        "-map_metadata",
+        "-1",
+        "-map_chapters",
+        "-1",
+        "-c:v",
+        "h264_videotoolbox",
+        "-allow_sw",
+        "1",
+        "-b:v",
+        output.bitrate,
+        "-pix_fmt",
+        "yuv420p",
+        "-r",
+        "24",
+        "-fps_mode",
+        "cfr",
+    ]);
+    if wav.is_some() {
+        audio_output(&mut cmd);
+        cmd.args(["-movflags", "+faststart"]);
+    }
+    cmd.args(["-f", "mp4"]).arg(result);
+    ctx.execute(&mut cmd, ENCODE)
 }
 
 pub(super) fn movie(
@@ -157,167 +391,83 @@ pub(super) fn movie(
 ) -> Res<Value> {
     let (w, h) = plan.edit.dimensions(preview);
     let frames = plan.edit.frames();
-    let mut cmd = ctx.encoder()?;
-    let mut chain = Vec::new();
-    let mut splice = String::new();
-    let mut index = 0;
-    for (i, c) in plan.edit.clips.iter().enumerate() {
-        movie_input(&mut cmd, &plan.sources[&c.take].take.path);
-        let filter=format!("[{index}:v:0]setpts=PTS-STARTPTS,fps=24,trim=start_frame={}:end_frame={},setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p",c.start,c.end);
-        index += 1;
-        if plan.edit.burn && c.captions.iter().any(|v| !v.trim().is_empty()) {
-            let png = ctx.dir.join(format!("titles{i}.png"));
-            caption(&png, w, h, &c.captions).map_err(|e| format!("{}번 컷 · {e}", i + 1))?;
-            cmd.args([
-                "-protocol_whitelist",
-                "file",
-                "-threads",
-                "1",
-                "-framerate",
-                "24",
-                "-i",
-            ])
-            .arg(&png);
-            chain.push(format!("{filter}[b{i}]"));
-            chain.push(format!("[b{i}][{index}:v:0]overlay=0:0:eof_action=repeat:repeatlast=1,format=yuv420p[v{i}]"));
-            index += 1;
-        } else {
-            chain.push(format!("{filter}[v{i}]"))
-        }
-        splice.push_str(&format!("[v{i}]"));
-    }
-    // Rebuild the time base from output frame indices, including one-frame edits.
-    chain.push(format!(
-        "{splice}concat=n={}:v=1:a=0,setpts=N/(24*TB)[out]",
-        plan.edit.clips.len()
-    ));
-    cmd.args([
-        "-threads",
-        "1",
-        "-protocol_whitelist",
-        "file",
-        "-f",
-        "wav",
-        "-i",
-    ])
-    .arg(wav)
-    .args([
-        "-filter_complex",
-        &chain.join(";"),
-        "-map",
-        "[out]",
-        "-map",
-        &format!("{index}:a:0"),
-        "-map_metadata",
-        "-1",
-        "-c:v",
-        "h264_videotoolbox",
-        "-allow_sw",
-        "1",
-        "-b:v",
-        if preview {
+    let output = Output {
+        w,
+        h,
+        bitrate: if preview {
             "1400k"
         } else if w.min(h) <= 480 {
             "3300k"
         } else {
             "8500k"
         },
-        "-pix_fmt",
-        "yuv420p",
-        "-r",
-        "24",
-        "-fps_mode",
-        "cfr",
-        "-c:a",
-        "aac",
-        "-ar",
-        "48000",
-        "-b:a",
-        "192k",
-        "-movflags",
-        "+faststart",
-        "-f",
-        "mp4",
-    ])
-    .arg(result);
-    ctx.execute(&mut cmd, ENCODE)?;
+    };
+    let parts = parts::split(&plan.edit)?;
+    if parts.is_empty() {
+        return Err(INVALID.into());
+    }
+    let unique = if parts::single_pass(&parts) {
+        // The small 0.4 project stays on the single-pass path with its own audio.
+        encode(ctx, plan, &parts, output, Some(wav), result)?;
+        parts.len()
+    } else {
+        parts::join(ctx, plan, &parts, output, wav, result)?
+    };
     let probe = ctx.probe(result, true)?;
     let streams = items(&probe["streams"])?;
-    if streams.len() != 2 {
+    let [v, a] = streams else {
         return Err(PROBE.into());
-    }
-    let (v, a) = (&streams[0], &streams[1]);
-    let actual = |s: &Value| {
-        s["duration"]
-            .as_str()
-            .and_then(|v| v.parse::<f64>().ok())
-            .unwrap_or(-1.)
     };
-    let duration = f64::from(frames) / 24.;
-    // FFprobe reports frame counts as decimal strings in JSON.
-    let count = |key: &str| v[key].as_str().and_then(|s| s.parse::<u32>().ok());
-    if v["codec_name"] != "h264"
-        || v["width"] != w
-        || v["height"] != h
-        || v["avg_frame_rate"] != "24/1"
-        || count("nb_read_frames") != Some(frames)
-        || count("nb_frames") != Some(frames)
-        || (actual(v) - duration).abs() > 0.001
-        || a["codec_name"] != "aac"
+    output.check_video(v, frames, true)?;
+    if a["codec_name"] != "aac"
         || a["sample_rate"] != "48000"
         || a["channels"] != 2
-        || (actual(a) - duration).abs() > 1024. / 48000. + 0.001
+        || (seconds(a)? - f64::from(frames) / 24.).abs() > 1024. / 48000. + 0.001
     {
         return Err(PROBE.into());
     }
     Ok(
-        json!({"width":w,"height":h,"fps":24,"videoSec":actual(v),"audioSec":actual(a),"burn":plan.edit.burn}),
+        json!({"width":w,"height":h,"fps":24,"videoSec":seconds(v)?,"audioSec":seconds(a)?,
+        "burn":plan.edit.burn,"videoParts":parts.len(),"reusedParts":parts.len()-unique}),
     )
 }
 
-fn stamp(frame: u32) -> String {
-    let ms = (u64::from(frame) * 1000 + 12) / 24;
-    format!(
-        "{:02}:{:02}:{:02},{:03}",
-        ms / 3600000,
-        ms / 60000 % 60,
-        ms / 1000 % 60,
-        ms % 1000
-    )
-}
 pub(super) fn subtitles(plan: &Plan, path: &Path) -> Res<Vec<String>> {
-    let mut files = vec![];
-    for (i, lang) in ["ko", "en", "ja"].iter().enumerate() {
-        let mut s = String::new();
-        let (mut at, mut no) = (0, 0);
-        for c in &plan.edit.clips {
-            let end = at + c.len();
-            let text = c.captions[i].trim();
-            if !text.is_empty() {
-                no += 1;
-                s.push_str(&format!(
-                    "{no}\r\n{} --> {}\r\n{text}\r\n\r\n",
-                    stamp(at),
-                    stamp(end)
-                ));
-            }
-            at = end;
-        }
-        if !s.is_empty() {
-            let name = format!("자막.{lang}.srt");
-            write_new(&path.join(&name), s.as_bytes())?;
-            files.push(name);
-        }
-    }
-    Ok(files)
+    titles::write(plan, path)
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    pub(super) fn edit(lengths: &[u32]) -> plan::Edit {
+        let clips: Vec<_> = lengths
+            .iter()
+            .map(|&n| {
+                json!({
+                    "take":"source","start":12,"end":12+n, "script":"","captions":["","",""],
+                    "volume":100,"level":100,"patches":[]
+                })
+            })
+            .collect();
+        serde_json::from_value(json!({"clips":clips,"aspect":"16:9","size":480,"burn":true}))
+            .unwrap()
+    }
+
     #[test]
-    fn subtitle_time_uses_absolute_frames() {
-        assert_eq!(stamp(1), "00:00:00,042");
-        assert_eq!(stamp(23), "00:00:00,958");
-        assert_eq!(stamp(86400), "01:00:00,000");
+    fn incomplete_or_invalid_probe_cannot_be_published() {
+        let output = Output {
+            w: 640,
+            h: 360,
+            bitrate: "1400k",
+        };
+        let mut v = json!({"width":640,"height":360,"codec_name":"h264","avg_frame_rate":"24/1",
+            "duration":"1800.000000","nb_frames":"43200"});
+        assert!(output.check_video(&v, 43200, false).is_ok());
+        assert!(output.check_video(&v, 43200, true).is_err());
+        v["nb_read_frames"] = json!("43200");
+        assert!(output.check_video(&v, 43200, true).is_ok());
+        v["duration"] = json!("NaN");
+        assert!(output.check_video(&v, 43200, true).is_err());
     }
 }

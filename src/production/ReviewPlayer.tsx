@@ -30,12 +30,13 @@ import { useStudio } from '../workbench'
 import { SheetImage } from './Sheets'
 import { cutAt, stamp, pad, roles, type Scores } from './production'
 import { advance, loadPairs, samples, type Proof, type Pair, type Subject } from './frames'
+import { readLimit } from './ReviewRange'
 import type { Cut } from './scene-types'
 import { Segments } from './controls'
 const Silhouette = lazy(() => import('./ReviewOverlay'))
 export type Controller = { position: () => number; seek: (i: number) => void; pause: () => void }
-type Decoded = { index: number; left: HTMLImageElement | null; right: HTMLImageElement }
-async function decode(pair: Pair) {
+type Decoded = { index: number; left: HTMLImageElement | null; right: HTMLImageElement; endReceipt?: string }
+async function decode(pair: Pair & { endReceipt?: string }) {
   async function ready(src: string, alt: string) {
     const img = new Image()
     img.alt = alt
@@ -49,7 +50,7 @@ async function decode(pair: Pair) {
     pair.left ? ready(pair.left, '프리비즈 프레임') : null,
     ready(pair.right, '테이크 프레임'),
   ])
-  return { index: pair.index, left, right }
+  return { index: pair.index, left, right, endReceipt: pair.endReceipt }
 }
 
 function Source({ image }: { image: HTMLImageElement }) {
@@ -94,7 +95,7 @@ function usePair(meta: Proof) {
         return
       }
       flushSync(() => show(frame))
-      if (state.current === meta.count - 1) {
+      if (state.current === meta.count - 1 || state.current === meta.right - 1) {
         state.playing = false
         play(false)
         return
@@ -118,8 +119,8 @@ function usePair(meta: Proof) {
         while (active) {
           const first = state.target
           const indices: number[] = []
-          for (let i = first; i < Math.min(meta.count, first + 24) && indices.length < 5; i++)
-            if (!cache.has(i)) indices.push(i)
+          const limit = Math.min(readLimit(meta, first), first + 24)
+          for (let i = first; i < limit && indices.length < 5; i++) if (!cache.has(i)) indices.push(i)
           if (!indices.length || (indices.length < 5 && indices[0] - first >= 16)) break
           const items = await loadPairs(query, meta, indices, false)
           const decoded = await Promise.all(items.map(decode))
@@ -140,7 +141,7 @@ function usePair(meta: Proof) {
     }
     state.seek = (frame, auto) => {
       clearTimeout(timer)
-      state.target = Math.min(meta.count - 1, Math.max(0, frame))
+      state.target = Math.min(meta.right - 1, Math.max(0, frame))
       state.playing = auto
       play(auto)
       nextDue = performance.now()
@@ -163,14 +164,17 @@ function usePair(meta: Proof) {
   function toggle() {
     const s = source.current
     if (s.playing) pause()
-    else s.seek(s.current === meta.count - 1 ? 0 : s.current, true)
+    else if (s.current === meta.right - 1) s.seek(meta.right > meta.count ? meta.count : 0, true)
+    else s.seek(s.current === meta.count - 1 ? meta.count : s.current, true)
   }
   function step(by: number, tenth = false) {
-    seek(advance(source.current.target, meta.count, by, tenth))
+    seek(advance(source.current.target, meta.right, by, tenth))
   }
   useEffect(() => {
     function keys(e: KeyboardEvent) {
       if (
+        e.defaultPrevented ||
+        e.isComposing ||
         e.metaKey ||
         e.ctrlKey ||
         e.altKey ||
@@ -178,7 +182,11 @@ function usePair(meta: Proof) {
         (e.target instanceof Element && e.target.closest('textarea,input,select,[contenteditable=true]'))
       )
         return
-      if (e.code === 'Space' && !e.repeat) {
+      if (e.key === 'End' || e.key === 'Home') {
+        e.preventDefault()
+        seek(e.key === 'End' ? meta.right - 1 : 0)
+      } else if (e.code === 'Space' && !e.repeat) {
+        if (e.target instanceof Element && e.target.closest('button:focus-visible')) return
         e.preventDefault()
         toggle()
       } else if (['ArrowLeft', 'ArrowRight'].includes(e.key)) {
@@ -189,7 +197,16 @@ function usePair(meta: Proof) {
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
   })
-  return { pair, playing, error, seek, pause, step, toggle }
+  return {
+    pair,
+    playing,
+    error,
+    seek,
+    pause,
+    step,
+    toggle,
+    playTail: () => source.current.seek(meta.count, true),
+  }
 }
 
 function Strip({
@@ -208,10 +225,13 @@ function Strip({
   const { query } = useSession()
   const { fail } = useStudio()
   const ref = useRef<HTMLDivElement>(null)
-  const frames = useMemo(() => samples(meta.count, full), [meta, full])
+  const frames = useMemo(() => samples(meta.right, full), [meta, full])
   const [page, scroll] = useState(0),
     [images, set] = useState<Map<number, string>>(new Map())
-  const current = Math.min(frames.length - 1, full ? index : Math.round((index * 10) / 24))
+  let current = Math.min(frames.length - 1, full ? index : Math.round((index * 10) / 24))
+  // Keep the nearest tenth-second sample on the displayed side of the boundary.
+  if (index < meta.count && frames[current] >= meta.count) current--
+  else if (index >= meta.count && frames[current] < meta.count) current++
   const pitch = 104
   useEffect(() => {
     const el = ref.current
@@ -255,9 +275,10 @@ function Strip({
             key={n}
             className="proof-sample mono"
             data-index={n}
+            data-tail={n >= meta.count}
             style={{ left: (i + start) * pitch }}
             aria-current={current === i + start}
-            aria-label={stamp(n) + ' 이동'}
+            aria-label={(n >= meta.count ? '미대조 ' : '') + stamp(n) + ' 이동'}
             onClick={() => seek(n)}
           >
             <span>
@@ -366,23 +387,43 @@ export function ReviewPlayer({
   control,
   notes,
   reload,
+  onEndFrame,
 }: {
   meta: Proof
   subject: Subject
   control: Ref<Controller>
   notes: Scores['notes']
   reload: () => void
+  onEndFrame: (receipt: string | null) => void
 }) {
-  const { pair, error, playing, pause, seek, step, toggle } = usePair(meta)
+  const { pair, error, playing, pause, seek, step, toggle, playTail } = usePair(meta)
   const [grid, setGrid] = useState(false),
     [map, setMap] = useState(false),
     [ghost, setGhost] = useState(false)
   const [rate, setRate] = useState<'0.1초' | '24fps'>('0.1초')
   const frame = pair?.index ?? 0
+  const inTail = frame >= meta.count
+  const tail = meta.right - meta.count
+  // Only count a decoded result node after Source has committed it to the monitor.
+  useEffect(() => {
+    if (error) {
+      onEndFrame(null)
+    } else if (
+      pair?.endReceipt &&
+      !pair.left &&
+      inTail &&
+      pair.index === meta.right - 1 &&
+      pair.right.isConnected &&
+      pair.right.complete &&
+      pair.right.naturalWidth > 0
+    ) {
+      onEndFrame(pair.endReceipt)
+    }
+  }, [pair, inTail, meta.right, error, onEndFrame])
   useImperativeHandle(control, () => ({ position: () => frame, pause, seek }))
   const { take, version } = subject
   const block = meta.blocking,
-    row = block ? cutAt(block.cuts, frame) : null
+    row = block && !inTail && pair?.left ? cutAt(block.cuts, frame) : null
   const ratio = version.preview ? version.preview.width / version.preview.height : take.width / take.height
   const video = take.kind === 'video'
   const diff = meta.left > 0 && meta.left !== meta.right
@@ -392,7 +433,7 @@ export function ReviewPlayer({
         <AlertTriangle />
         <p>{error}</p>
         <button className="btn" onClick={reload}>
-          다시 추출
+          {take.locked ? '다시 확인' : '다시 추출'}
         </button>
       </div>
     )
@@ -403,15 +444,19 @@ export function ReviewPlayer({
       </div>
     )
   return (
-    <div className="proof-player" data-playing={playing}>
+    <div className="proof-player" data-playing={playing} data-common={meta.count} data-right={meta.right}>
       <div className="proof-tools">
-        <strong>{meta.left ? '동기 비교' : video ? '영상 검수' : '시트 검수'}</strong>
+        <strong>
+          {inTail ? '결과만 보기' : meta.left ? '동기 비교' : video ? '영상 검수' : '시트 검수'}
+        </strong>
         <span className="p-sub">
           {meta.left ? '24fps · ' : ''}
-          {meta.count}프레임{diff ? ' · 공통 구간' : ''}
+          {inTail
+            ? '미대조 ' + meta.count + '~' + (meta.right - 1) + '번'
+            : (diff ? '공통 ' : '') + meta.count + '프레임'}
         </span>
         <div className="p-end" />
-        <button className="guide" disabled={!row} aria-pressed={map} onClick={() => setMap(!map)}>
+        <button className="guide" disabled={!row} aria-pressed={!!row && map} onClick={() => setMap(!map)}>
           <MapPin />
           위치도
         </button>
@@ -419,12 +464,17 @@ export function ReviewPlayer({
           <Grid3X3 />
           삼분할
         </button>
-        <button className="guide" disabled={!row} aria-pressed={ghost} onClick={() => setGhost(!ghost)}>
+        <button
+          className="guide"
+          disabled={!row}
+          aria-pressed={!!row && ghost}
+          onClick={() => setGhost(!ghost)}
+        >
           <PersonStanding />
           실루엣
         </button>
       </div>
-      <div className="proof-pair" data-frame={frame} data-paired={!!pair.left}>
+      <div className="proof-pair" data-frame={frame} data-paired={!!pair.left} data-tail={inTail}>
         {(['left', 'right'] as const).map((side) => {
           const left = side === 'left',
             src = pair[side]
@@ -433,7 +483,13 @@ export function ReviewPlayer({
           return (
             <figure key={side}>
               <figcaption>
-                <b>{left ? '3D 프리비즈' : take.code + ' · ' + (video ? '생성 영상' : '결과 시트')}</b>
+                <b>
+                  {left
+                    ? '3D 프리비즈'
+                    : take.code +
+                      ' · ' +
+                      (inTail ? '미대조 구간 · ' + frame + '번' : video ? '생성 영상' : '결과 시트')}
+                </b>
                 <span>
                   {left ? version.preview?.width : take.width} ×{' '}
                   {left ? version.preview?.height : take.height}
@@ -462,7 +518,7 @@ export function ReviewPlayer({
         <>
           <div className="proof-transport">
             <div className="mono">
-              <b>{stamp(frame)}</b> / {stamp(meta.count - 1)}
+              <b>{stamp(frame)}</b> / {stamp(meta.right - 1)}
             </div>
             <div className="row">
               <IconButton label="처음으로" onClick={() => seek(0)}>
@@ -481,26 +537,54 @@ export function ReviewPlayer({
               <IconButton label="다음 프레임" onClick={() => step(1)}>
                 <StepForward />
               </IconButton>
-              <IconButton label="마지막으로" onClick={() => seek(meta.count - 1)}>
+              <IconButton label="마지막으로" onClick={() => seek(meta.right - 1)}>
                 <SkipForward />
               </IconButton>
             </div>
             <span>
-              {diff ? '원본 ' + meta.left + ' · 결과 ' + meta.right : frame + 1 + ' / ' + meta.count + ' f'}
+              {diff
+                ? '프리비즈 ' + meta.left + ' · 결과 ' + meta.right
+                : frame + 1 + ' / ' + meta.count + ' f'}
             </span>
           </div>
           <input
             className="proof-seek"
             type="range"
             min={0}
-            max={meta.count - 1}
+            max={meta.right - 1}
             value={frame}
+            aria-valuetext={frame + '번' + (inTail ? ' 미대조' : '')}
             onChange={(e) => seek(Number(e.target.value))}
+            onKeyDown={(e) => {
+              if (
+                e.shiftKey &&
+                !e.metaKey &&
+                !e.ctrlKey &&
+                !e.altKey &&
+                ['ArrowLeft', 'ArrowRight'].includes(e.key)
+              ) {
+                e.preventDefault()
+                step(e.key === 'ArrowLeft' ? -1 : 1, true)
+              }
+            }}
             aria-label="검수 위치"
           />
           <div className="proof-tools strip-head">
-            <strong>프레임 스트립</strong>
-            <span className="p-sub">← → 한 프레임 · ⇧ + ← → 0.1초</span>
+            {tail > 0 ? (
+              <div className="tail-transport">
+                <strong>미대조 {tail}프레임</strong>
+                <button onClick={() => seek(meta.count - 1)}>공통 끝</button>
+                <button onClick={playTail} aria-label="끝부분 재생">
+                  <Play size={13} /> 끝부분 재생
+                </button>
+                <button onClick={() => seek(meta.right - 1)}>결과 끝 보기</button>
+              </div>
+            ) : (
+              <>
+                <strong>프레임 스트립</strong>
+                <span className="p-sub">← → 한 프레임 · ⇧ + ← → 0.1초</span>
+              </>
+            )}
             <div className="p-end" />
             <Segments label="표본 간격" value={rate} options={['0.1초', '24fps'] as const} choose={setRate} />
           </div>

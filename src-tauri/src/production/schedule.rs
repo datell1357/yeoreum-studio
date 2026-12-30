@@ -333,6 +333,7 @@ fn restore(
         return Err(CHANGED.into());
     }
     retain_scenes(&mut data.body, &prior["value"])?;
+    timeline::check_restore(&tx, w, project, &data.body)?;
     snapshot(&tx, w, project, "before")?;
     if !data.body.is_null() {
         let board = draft::board_for(&data.body)?;

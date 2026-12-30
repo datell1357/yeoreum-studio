@@ -70,6 +70,16 @@ pub fn folder() -> io::Result<PathBuf> {
                 | "editrestart"
                 | "editguards"
                 | "editextra"
+                | "editlong"
+                | "editscale"
+                | "editpro"
+                | "editresume"
+                | "editfootage"
+                | "edittail"
+                | "editload"
+                | "editbroken"
+                | "editfx"
+                | "editstart"
         )
     {
         return Err(io::Error::other("검증 실행 이름을 확인하세요."));
@@ -131,11 +141,15 @@ pub fn page(web: &Webview<tauri::Wry>, event: &PageLoadPayload<'_>) {
     }
     let handle = web.app_handle().clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(if case().starts_with("edit") {
-            360
-        } else {
-            160
-        }));
+        std::thread::sleep(Duration::from_secs(
+            if matches!(case().as_str(), "editlong" | "editscale") {
+                3600
+            } else if case().starts_with("edit") {
+                360
+            } else {
+                160
+            },
+        ));
         eprintln!("검증 창 응답 제한 시간 초과");
         handle.exit(2);
     });

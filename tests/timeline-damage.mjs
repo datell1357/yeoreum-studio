@@ -15,7 +15,7 @@ import { join, dirname, sep } from 'node:path'
 import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 const run = process.argv[2]
-assert.match(run, /^P3-s4[a-z0-9_-]{1,24}$/)
+assert.match(run, /^P3-s[45][a-z0-9_-]{1,24}$/)
 const root = realpathSync('_검수')
 const base = realpathSync(join(root, '앱-' + run))
 assert.equal(dirname(base), root)

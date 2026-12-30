@@ -51,19 +51,20 @@ pub(super) fn inspect(dir: &Path, left: usize, strip: &[String], video: bool) ->
     if n - run >= 24 {
         still.push(run)
     }
-    let count = if left == 0 { n } else { left.min(n) };
     let mut notes = vec![];
     let all_flat = !blank.is_empty() && blank.len() == sampled;
     if let Some(&i) = blank.first() {
-        notes.push(json!({"frame":i.min(count-1),"text":if video{"단색 프레임이 나옵니다. 의도한 전환인지 확인하세요."}else{"시트 전체가 단색입니다. 피사체와 배경이 보이게 다시 구성하세요."}}));
+        notes.push(json!({"frame":i,"text":if video{"단색 프레임이 나옵니다. 의도한 전환인지 확인하세요."}else{"시트 전체가 단색입니다. 피사체와 배경이 보이게 다시 구성하세요."}}));
     }
     if !all_flat {
         if let Some(&i) = still.first() {
-            notes.push(json!({"frame":i.min(count-1),"text":"1초 이상 같은 표본이 이어집니다. 멈춤과 동선을 확인하세요."}));
+            notes.push(json!({"frame":i,"text":"1초 이상 같은 표본이 이어집니다. 멈춤과 동선을 확인하세요."}));
         }
     }
-    if left > 0 && left.abs_diff(n) > 1 {
-        notes.push(json!({"frame":count-1,"text":format!("프리비즈 {left}프레임과 결과 {n}프레임의 길이가 다릅니다. 끝 동작을 맞추세요.")}));
+    if left > 0 && n > left {
+        notes.push(json!({"frame":left,"text":format!("프리비즈와 결과의 길이가 다릅니다. 결과에만 있는 끝 동작 {}프레임을 확인하세요.", n-left)}));
+    } else if left > n && left - n > 1 {
+        notes.push(json!({"frame":n-1,"text":format!("프리비즈 {left}프레임과 결과 {n}프레임의 길이가 다릅니다. 끝 동작을 맞추세요.")}));
     }
     Ok(
         json!({"samples":sampled,"flat":blank.len(),"still":still.len(),"all_flat":all_flat,"notes":notes}),
