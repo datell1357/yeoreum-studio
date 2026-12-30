@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
   type MouseEvent,
   type PointerEvent,
+  type RefObject,
 } from 'react'
 import { Captions, Film, Layers3, Mic, Volume2, ZoomIn, ZoomOut } from 'lucide-react'
 import { IconButton } from '../ui'
@@ -21,6 +22,7 @@ import {
   cueLanguages,
   cueProblem,
   cueSelection,
+  filmstripRequests,
   moveCue,
   reviseCues,
   selectedCue,
@@ -29,6 +31,8 @@ import {
 } from './cues'
 import { basename } from '../model'
 import './cues.css'
+
+const enqueueMonitor = thumbnailQueue(1)
 
 // WebKit may suspend its video layer when the view is covered. Resolve only a still
 // from the current render receipt, using its exact timebase, never a file supplied by the webview.
@@ -43,97 +47,111 @@ export function RenderedStill({
   index: number
   board?: boolean
 }) {
-  const { query } = useSession()
-  const [image, set] = useState('')
+  const { query, delivery } = useSession()
+  const request = useMemo(
+    () => () => runTimeline<string>(query, 'still', { key: name, hash, index, small: board }),
+    [query, delivery[name], name, hash, index, board]
+  )
+  const [result, set] = useState<{ request: typeof request; image: string }>()
+  const image = result?.request === request ? result.image : ''
   const ref = useRef<HTMLSpanElement>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     let live = true
-    let timer: number | undefined
-    const prepare = () => {
-      timer = window.setTimeout(
-        () => {
-          runTimeline<string>(query, 'still', { key: name, hash, index, small: board })
-            .then((value) => {
-              if (live) set(value)
-            })
-            .catch(() => {
-              if (live) set('failed')
-            })
-        },
-        board ? 0 : 90
-      )
+    const prepare = async () => {
+      try {
+        const value = await request()
+        if (live) set({ request, image: value })
+      } catch {
+        if (live) set({ request, image: 'failed' })
+      }
+    }
+    if (!board) {
+      const cancel = enqueueMonitor(prepare)
+      return () => {
+        live = false
+        cancel()
+      }
     }
     const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) {
+      if (live && entry.isIntersecting) {
         observer.disconnect()
-        prepare()
+        void prepare()
       }
     })
-    if (board && ref.current) observer.observe(ref.current)
-    else prepare()
+    if (ref.current) observer.observe(ref.current)
     return () => {
       live = false
-      clearTimeout(timer)
       observer.disconnect()
     }
-  }, [name, hash, index, query, board])
-  if (!image || image === 'failed')
-    return board ? (
+  }, [request, board])
+  if (board && (!image || image === 'failed'))
+    return (
       <span className="thumb" ref={ref}>
         {image ? '영상 확인 필요' : '불러오는 중'}
       </span>
-    ) : null
-  return (
+    )
+  const picture = image && image !== 'failed' ? (
     <img
       className={board ? undefined : 'paused-frame'}
+      data-frame={index}
       alt={board ? (name === 'preview' ? '가편집 영상' : '회차 최종 영상') : '렌더 영상 정지 프레임'}
       src={image}
       draggable={false}
     />
+  ) : null
+  if (board) return picture
+  // Cover the native video during both the seek and JPEG decode. A late
+  // response or a failed check must never expose the preceding video frame.
+  return (
+    <span
+      className="big-picture"
+      style={{ position: 'absolute', inset: 0, background: '#000', pointerEvents: 'none' }}
+      aria-busy={!image}
+    >
+      {image === 'failed' ? <span role="alert">정지 화면을 확인할 수 없습니다.</span> : picture}
+    </span>
   )
 }
 
-const enqueueThumbnail = thumbnailQueue()
 export const Picture = memo(function Picture({
   id,
   index,
-  small = false,
+  strip,
 }: {
   id: string
   index: number
-  small?: boolean
+  strip?: ReturnType<typeof filmstripRequests>
 }) {
   const { query } = useSession()
-  const [image, show] = useState(''),
-    [error, fail] = useState('')
+  const small = !!strip
+  const request = useMemo(() => ({ query, id, index, strip }), [query, id, index, strip])
+  const [result, show] = useState<{ request: typeof request; image: string; error: string }>()
+  const { image, error } = result?.request === request ? result : { image: '', error: '' }
   useEffect(() => {
-    let current = true
-    const fetch = () =>
-      runTimeline<string>(query, 'frame', { id, index, strip: small })
-        .then((s) => {
-          if (current) show(s)
-        })
-        .catch((e) => {
-          if (current) {
-            show('')
-            fail(String(e))
-          }
-        })
-    fail('')
-    if (small) show('')
-    const cancel = small ? enqueueThumbnail(fetch) : undefined
-    if (!small) void fetch()
+    const { query, id, index, strip } = request
+    if (strip) return strip(id, index, (image, error) => show({ request, image, error }))
+    let live = true
+    const cancel = enqueueMonitor(async () => {
+      try {
+        const image = await runTimeline<string>(query, 'frame', { id, index, strip: false })
+        if (live) show({ request, image, error: '' })
+      } catch (e) {
+        if (live) show({ request, image: '', error: String(e) })
+      }
+    })
     return () => {
-      current = false
-      cancel?.()
+      live = false
+      cancel()
     }
-  }, [id, index, small, query])
+  }, [request])
   return (
     <span className={small ? 'small-picture' : 'big-picture'} title={error}>
       {error ? (
         <span role="alert">{small ? '확인' : error}</span>
       ) : (
-        image && <img alt={small ? '' : '확정 영상 원본 프레임'} draggable={false} src={image} />
+        image && (
+          <img data-frame={index} alt={small ? '' : '확정 영상 원본 프레임'} draggable={false} src={image} />
+        )
       )}
     </span>
   )
@@ -287,16 +305,21 @@ function CueLanes({
 }
 
 export function Tracks({ entries, sources, frames, frame, index, seek, move, panel }: Props) {
-  const { body } = useSession()
+  const { body, query } = useSession()
   const { cues, overlays } = body.timeline ?? {}
+  const strip = useMemo(
+    () => filmstripRequests((id, index) => runTimeline<string>(query, 'frame', { id, index, strip: true })),
+    [query, sources]
+  )
   const content = useRef<HTMLDivElement>(null),
     viewport = useRef<HTMLDivElement>(null)
   const [zoom, scale] = useState(1),
     [over, highlight] = useState(-1)
   const drag = useRef(-1)
   const [thumbs, setThumbs] = useState(new Map<number, number>())
+  const [narrowBelow, setNarrowBelow] = useState(0)
   const [ticks, setTicks] = useState<number[]>([])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = viewport.current,
       inner = content.current
     if (!el || !inner) return
@@ -311,6 +334,8 @@ export function Tracks({ entries, sources, frames, frame, index, seek, move, pan
     function measure() {
       if (!el || !inner || !inner.clientWidth) return
       const ratio = frames / inner.clientWidth
+      // One measurement for the strip, including 2px of column padding.
+      setNarrowBelow(44 * ratio)
       const start = el.scrollLeft * ratio
       const span = el.clientWidth * ratio
       setThumbs(thumbnailCounts(entries, start, start + span))
@@ -347,6 +372,12 @@ export function Tracks({ entries, sources, frames, frame, index, seek, move, pan
     if (e.detail === 0) seek(n)
     else locate(e.clientX)
   }
+  // Assembly recreates callbacks on every frame. Dispatch to the latest
+  // committed edit without invalidating the entire strip during playback.
+  const actions = useRef({ move, panel, select })
+  useLayoutEffect(() => {
+    actions.current = { move, panel, select }
+  })
   return (
     <section className="assembly-tracks" aria-label="편집 트랙">
       <div className="track-labels">
@@ -417,117 +448,23 @@ export function Tracks({ entries, sources, frames, frame, index, seek, move, pan
           </div>
           <div className="track-rows">
             <div className="track-blocks">
-              {entries.map(({ clip, index: i, start, length }) => {
-                const s = sources.get(clip.take)
-                const count = thumbs.get(i) ?? 0
-                return (
-                  <div
-                    key={i}
-                    className="clip-column"
-                    data-at={i}
-                    data-selected={index === i}
-                    data-drop={over === i}
-                    style={{ width: (100 * length) / frames + '%' }}
-                    onDragOver={(e) => {
-                      if (drag.current >= 0) {
-                        e.stopPropagation()
-                        e.preventDefault()
-                        highlight(i)
-                      }
-                    }}
-                    onDrop={(e) => {
-                      if (drag.current >= 0) {
-                        e.preventDefault()
-                        e.stopPropagation()
-                        move(drag.current, i)
-                        drag.current = -1
-                        highlight(-1)
-                      }
-                    }}
-                  >
-                    <button
-                      className="video-track"
-                      aria-pressed={i === index}
-                      draggable
-                      aria-label={pad(i + 1) + '번 컷 선택'}
-                      title={s?.label + ' · ' + secs(length) + '초 · 드래그로 순서 이동'}
-                      onDragStart={(e) => {
-                        drag.current = i
-                        e.dataTransfer.effectAllowed = 'move'
-                        e.dataTransfer.setData('text/plain', String(i))
-                      }}
-                      onDragEnd={() => {
-                        drag.current = -1
-                        highlight(-1)
-                      }}
-                      onClick={(e) => select(e, start)}
-                    >
-                      <span className="filmstrip">
-                        {Array.from({ length: count }, (_, j) => (
-                          <Picture
-                            key={j}
-                            small
-                            id={clip.take}
-                            index={clip.start + Math.floor((j * length) / count)}
-                          />
-                        ))}
-                      </span>
-                      <span className="clip-name truncate">
-                        {pad(i + 1)} · {s?.label ?? '원본 확인'} {s?.code}
-                        {s && !s.camera && s.first > 0 ? ' · −0.5초' : ''}
-                      </span>
-                    </button>
-                    <button
-                      className="audio-track"
-                      onClick={(e) => {
-                        select(e, start)
-                        panel('대사')
-                      }}
-                      data-empty={!clip.volume && !clip.patches.length}
-                    >
-                      <span className="truncate">
-                        {clip.volume ? clip.volume + '%' : '음소거'}
-                        {clip.patches.length ? ' · 교체 ' + clip.patches.length : ''}
-                      </span>
-                      {clip.patches.map((p) => (
-                        <i
-                          key={p.start}
-                          style={{
-                            left: (100 * (p.start - clip.start)) / length + '%',
-                            width: (100 * (p.end - p.start)) / length + '%',
-                          }}
-                        />
-                      ))}
-                    </button>
-                    <button
-                      className="sound-track"
-                      data-empty={!clip.sound}
-                      onClick={(e) => {
-                        select(e, start)
-                        panel('편집')
-                      }}
-                    >
-                      <span className="truncate">
-                        {clip.sound ? basename(clip.sound.rel) + ' · ' + clip.level + '%' : '소리 추가'}
-                      </span>
-                    </button>
-                    {cues === undefined &&
-                      clip.captions.map((line, n) => (
-                        <button
-                          className="caption-track"
-                          key={n}
-                          data-empty={!line.trim()}
-                          onClick={(e) => {
-                            select(e, start)
-                            panel('자막')
-                          }}
-                        >
-                          <span className="truncate">{line || '자막 추가'}</span>
-                        </button>
-                      ))}
-                  </div>
-                )
-              })}
+              {entries.map((entry) => (
+                <ClipColumn
+                  key={entry.index}
+                  entry={entry}
+                  source={sources.get(entry.clip.take)}
+                  frames={frames}
+                  narrow={entry.length < narrowBelow}
+                  selected={index === entry.index}
+                  dropping={over === entry.index}
+                  captions={cues === undefined}
+                  count={thumbs.get(entry.index) ?? 0}
+                  strip={strip}
+                  actions={actions}
+                  drag={drag}
+                  highlight={highlight}
+                />
+              ))}
             </div>
             {cues !== undefined && <CueLanes {...{ cues, frame, frames, seek, panel }} />}
           </div>
@@ -537,3 +474,146 @@ export function Tracks({ entries, sources, frames, frame, index, seek, move, pan
     </section>
   )
 }
+
+// Keep every button mounted for keyboard navigation and drag targets. Only
+// selection, drag feedback or changed clip/thumbnail props redraw a column.
+const ClipColumn = memo(function ClipColumn({
+  entry,
+  source: s,
+  frames,
+  selected,
+  narrow,
+  dropping,
+  captions,
+  count,
+  strip,
+  actions,
+  drag,
+  highlight,
+}: {
+  entry: Span
+  source: Source | undefined
+  frames: number
+  selected: boolean
+  narrow: boolean
+  dropping: boolean
+  captions: boolean
+  count: number
+  strip: ReturnType<typeof filmstripRequests>
+  actions: RefObject<
+    Pick<Props, 'move' | 'panel'> & {
+      select: (e: MouseEvent<HTMLButtonElement>, start: number) => void
+    }
+  >
+  drag: RefObject<number>
+  highlight: (i: number) => void
+}) {
+  const { clip, index: i, start, length } = entry
+  return (
+    <div
+      className="clip-column"
+      data-at={i}
+      data-narrow={narrow}
+      data-selected={selected}
+      data-drop={dropping}
+      style={{ width: (100 * length) / frames + '%' }}
+      onDragOver={(e) => {
+        if (drag.current >= 0) {
+          e.stopPropagation()
+          e.preventDefault()
+          highlight(i)
+        }
+      }}
+      onDrop={(e) => {
+        if (drag.current >= 0) {
+          e.preventDefault()
+          e.stopPropagation()
+          actions.current.move(drag.current, i)
+          drag.current = -1
+          highlight(-1)
+        }
+      }}
+    >
+      <button
+        className="video-track"
+        aria-pressed={selected}
+        draggable
+        aria-label={pad(i + 1) + '번 컷 선택'}
+        title={s?.label + ' · ' + secs(length) + '초 · 드래그로 순서 이동'}
+        onDragStart={(e) => {
+          drag.current = i
+          e.dataTransfer.effectAllowed = 'move'
+          e.dataTransfer.setData('text/plain', String(i))
+        }}
+        onDragEnd={() => {
+          drag.current = -1
+          highlight(-1)
+        }}
+        onClick={(e) => actions.current.select(e, start)}
+      >
+        <span className="filmstrip">
+          {Array.from({ length: count }, (_, j) => (
+            <Picture
+              key={j}
+              strip={strip}
+              id={clip.take}
+              index={clip.start + Math.floor((j * length) / count)}
+            />
+          ))}
+        </span>
+        <span className="clip-name truncate">
+          {pad(i + 1)} · {s?.label ?? '원본 확인'} {s?.code}
+          {s && !s.camera && s.first > 0 ? ' · −0.5초' : ''}
+        </span>
+      </button>
+      <button
+        className="audio-track"
+        onClick={(e) => {
+          actions.current.select(e, start)
+          actions.current.panel('대사')
+        }}
+        data-empty={!clip.volume && !clip.patches.length}
+      >
+        <span className="truncate">
+          {clip.volume ? clip.volume + '%' : '음소거'}
+          {clip.patches.length ? ' · 교체 ' + clip.patches.length : ''}
+        </span>
+        {clip.patches.map((p) => (
+          <i
+            key={p.start}
+            style={{
+              left: (100 * (p.start - clip.start)) / length + '%',
+              width: (100 * (p.end - p.start)) / length + '%',
+            }}
+          />
+        ))}
+      </button>
+      <button
+        className="sound-track"
+        data-empty={!clip.sound}
+        onClick={(e) => {
+          actions.current.select(e, start)
+          actions.current.panel('편집')
+        }}
+      >
+        <span className="truncate">
+          {clip.sound ? basename(clip.sound.rel) + ' · ' + clip.level + '%' : '소리 추가'}
+        </span>
+      </button>
+      {captions &&
+        clip.captions.map((line, n) => (
+          <button
+            className="caption-track"
+            key={n}
+            data-empty={!line.trim()}
+            onClick={(e) => {
+              actions.current.select(e, start)
+              actions.current.panel('자막')
+            }}
+          >
+            <span className="truncate">{line || '자막 추가'}</span>
+          </button>
+        ))}
+    </div>
+  )
+})

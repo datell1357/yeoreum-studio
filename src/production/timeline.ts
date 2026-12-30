@@ -77,7 +77,13 @@ export type Receipt = {
   manifest: { hash: string; count: number }
   maxSilence: number
 }
-export type Movie = Receipt & { width: number; height: number; videoSec: number; audioSec: number }
+export type Movie = Receipt & {
+  width: number
+  height: number
+  videoSec: number
+  audioSec: number
+  origin?: { id: number; rev: number; hash: string }
+}
 export type Comparison = Receipt & {
   script: string
   transcript: string

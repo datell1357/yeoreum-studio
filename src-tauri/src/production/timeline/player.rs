@@ -23,7 +23,10 @@ fn span(header: &str, len: u64) -> Option<(u64, u64)> {
     };
     (start <= end).then(|| (start, end.min(start.saturating_add(CHUNK - 1))))
 }
-type Identity = (String, u64, u64, u64, i64, i64);
+// A whole 512-cut edit, overlays and delivery files must survive a second
+// sequential pass. Only file identities are retained, never playback rights.
+const MAX_CHECKED: usize = 1024;
+type Identity = (String, u64, u64, u64, i64, i64, i64, i64);
 fn identity(hash: &str, meta: &fs::Metadata) -> Identity {
     (
         hash.to_owned(),
@@ -32,29 +35,59 @@ fn identity(hash: &str, meta: &fs::Metadata) -> Identity {
         meta.len(),
         meta.ctime(),
         meta.ctime_nsec(),
+        meta.mtime(),
+        meta.mtime_nsec(),
     )
 }
 static CHECKED: Mutex<std::collections::VecDeque<Identity>> =
     Mutex::new(std::collections::VecDeque::new());
 
 pub(super) fn verified(path: &Path, hash: &str) -> Res<(fs::File, Identity)> {
+    let mut known = CHECKED.lock().map_err(|_| DENIED)?;
     let file = knowledge::file(path)?;
     let meta = file.metadata().map_err(msg)?;
     let id = identity(hash, &meta);
-    {
-        let mut known = CHECKED.lock().map_err(|_| DENIED)?;
-        if !known.contains(&id) {
-            if file_hash(path)? != hash || identity(hash, &fs::metadata(path).map_err(msg)?) != id {
-                return Err(TAMPER.into());
-            }
-            if known.len() >= 128 {
-                known.pop_front();
-            }
-            known.push_back(id.clone());
+    if !known.contains(&id) {
+        if file_hash(path)? != hash
+            || identity(hash, &fs::symlink_metadata(path).map_err(msg)?) != id
+            || identity(hash, &file.metadata().map_err(msg)?) != id
+        {
+            return Err(TAMPER.into());
         }
+        if known.len() >= MAX_CHECKED {
+            known.pop_front();
+        }
+        known.push_back(id.clone());
     }
     Ok((file, id))
 }
+
+fn movie_path<'a>(
+    receipt: &'a Value,
+    key: &str,
+    hash: &str,
+    stamp: &str,
+    frames: u32,
+    frame: Option<u32>,
+) -> Res<&'a str> {
+    let prefix = match key {
+        "final" => ws::SLOTS[5],
+        "preview" => ws::SLOTS[3],
+        _ => return Err(DENIED.into()),
+    };
+    let rel = string(&receipt["file"])?;
+    if receipt["stamp"] != stamp
+        || receipt["hash"] != hash
+        || receipt["frames"] != frames
+        || frame.is_some_and(|index| index >= frames)
+        || !rel.starts_with(&format!("{prefix}/"))
+        || !rel.ends_with(".mp4")
+    {
+        return Err(DENIED.into());
+    }
+    Ok(rel)
+}
+
 fn checked(
     backend: &Backend,
     profile: &str,
@@ -67,28 +100,15 @@ fn checked(
         return Err(DENIED.into());
     }
     let path = backend.production_scope(Some(profile), project, |db, w| {
-        let data = latest(db, project)?;
-        // Recheck the approved interval even for a previously issued 0.4 movie URL.
+        // Rebuild the approved ranges on every request. The plan already hashes
+        // this exact timeline, so latest() need not load and hash it again.
         let doc = storage::doc(db, project, DOC)?;
-        Plan::build(db, w, project, &doc["value"]["timeline"], false)?;
-        let rel = string(&data[key]["file"])?;
-        if let Some(index) = frame {
-            if index as u64 >= data[key]["frames"].as_u64().ok_or(DENIED)? {
-                return Err(DENIED.into());
-            }
-        }
-        let prefix = if key == "final" {
-            ws::SLOTS[5]
-        } else {
-            ws::SLOTS[3]
-        };
-        if data[key]["hash"] != hash
-            || !rel.starts_with(&format!("{prefix}/"))
-            || !rel.ends_with(".mp4")
-        {
-            return Err(DENIED.into());
-        }
-        resolve(&w.locate(db, Some(project))?, rel)
+        let plan = Plan::build(db, w, project, &doc["value"]["timeline"], false)?;
+        let data = storage::doc(db, project, OUTPUT)?;
+        let receipt = &data["value"][key];
+        let rel = movie_path(receipt, key, hash, &plan.stamp, plan.edit.frames(), frame)?;
+        intact(&plan.root, receipt)?;
+        resolve(&plan.root, rel)
     })?;
     let (file, id) = verified(&path, hash)?;
     Ok((path, file, id))
@@ -106,7 +126,7 @@ pub(super) fn still(
 ) -> Res<Value> {
     let (path, _file, id) = checked(backend, profile, project, key, hash, Some(index))?;
     let result = crate::asset_watcher::preview_at(&path, !small, Some(index))?;
-    if identity(hash, &fs::metadata(&path).map_err(msg)?) != id {
+    if identity(hash, &fs::symlink_metadata(&path).map_err(msg)?) != id {
         return Err(TAMPER.into());
     }
     Ok(json!(result))
@@ -183,6 +203,58 @@ pub(crate) fn protocol(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_file_hash_matches_saved_digests_across_read_boundaries() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let bytes: Vec<u8> = (0..(2 * 128 * 1024 + 17)).map(|i| i as u8).collect();
+        let mut at = 0;
+        for end in [0, 3, 64, 128 * 1024, bytes.len()] {
+            file.write_all(&bytes[at..end]).unwrap();
+            assert_eq!(file_hash(file.path()).unwrap(), ws::sha(&bytes[..end]));
+            at = end;
+        }
+    }
+
+    #[test]
+    fn verified_movie_rejects_changed_content_hash_and_links_after_a_hit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("movie.mp4");
+        let hash = ws::sha(b"first");
+        fs::write(&path, b"first").unwrap();
+        verified(&path, &hash).unwrap();
+        verified(&path, &hash).unwrap();
+        assert!(verified(&path, &ws::sha(b"other")).is_err());
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.write_all_at(b"other", 0).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH).unwrap();
+        assert!(verified(&path, &hash).is_err());
+        let next = ws::sha(b"other");
+        verified(&path, &next).unwrap();
+        let link = dir.path().join("link.mp4");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(verified(&link, &next).is_err());
+        fs::hard_link(&path, dir.path().join("copy.mp4")).unwrap();
+        assert!(verified(&path, &next).is_err());
+    }
+
+    #[test]
+    fn movie_requires_current_edit_receipt_and_half_open_frame_range() {
+        let file = format!("{}/movie.mp4", ws::SLOTS[5]);
+        let receipt = json!({"file":file, "stamp":"cut", "hash":"movie", "frames":43200});
+        let check =
+            |key, hash, stamp, frames, index| movie_path(&receipt, key, hash, stamp, frames, index);
+        assert_eq!(
+            check("final", "movie", "cut", 43200, Some(43199)).unwrap(),
+            file
+        );
+        assert!(check("final", "movie", "cut", 43200, Some(43200)).is_err());
+        assert!(check("final", "movie", "old", 43200, None).is_err());
+        assert!(check("final", "other", "cut", 43200, None).is_err());
+        assert!(check("final", "movie", "cut", 43199, None).is_err());
+        assert!(check("preview", "movie", "cut", 43200, None).is_err());
+    }
+
     #[test]
     fn webkit_single_ranges() {
         assert_eq!(span("bytes=0-1", 333), Some((0, 1)));

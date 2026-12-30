@@ -174,22 +174,24 @@ export function thumbnailCounts(entries: Span[], from: number, to: number) {
   const counts = new Map<number, number>()
   if (to <= from) return counts
   const visible = entries.filter((e) => e.start < to && e.end > from)
-  const stride = Math.ceil(visible.length / 16)
-  for (let n = 0; n < visible.length; n += stride) {
-    const { index, length } = visible[n]
+  const slots = Math.min(16, visible.length)
+  for (let n = 0; n < slots; n++) {
+    // Keep both ends visible even when a dense stretch has more clips than slots.
+    const at = slots === visible.length ? n : Math.round((n * (visible.length - 1)) / (slots - 1))
+    const { index, length } = visible[at]
     const ideal = Math.max(1, Math.floor((8 * length) / (to - from)))
     counts.set(index, Math.min(length, 9, ideal, Math.max(1, Math.floor(16 / visible.length))))
   }
   return counts
 }
 
-// Remove off-screen jobs before starting them. Large monitor frames bypass this queue.
-export function thumbnailQueue() {
+// Remove superseded work before starting it. The monitor gets its own queue.
+export function thumbnailQueue(limit = 2) {
   const pending = new Set<() => Promise<void>>()
   let running = 0
   function pump() {
     const job = pending.values().next().value
-    if (!job || running >= 2) return
+    if (!job || running >= limit) return
     pending.delete(job)
     running++
     void job().finally(() => {
@@ -201,5 +203,41 @@ export function thumbnailQueue() {
     pending.add(job)
     pump()
     return () => pending.delete(job)
+  }
+}
+
+type Thumbnail = (image: string, error: string) => void
+const enqueueThumbnail = thumbnailQueue()
+
+// Share only requests currently in flight for this mounted timeline. Once
+// the last subscriber leaves, the next view must ask the backend again.
+export function filmstripRequests(load: (id: string, index: number) => Promise<string>) {
+  type Request = { listeners: Set<Thumbnail>; cancel?: () => void }
+  const pending = new Map<string, Request>()
+  return (id: string, index: number, receive: Thumbnail) => {
+    const key = id + '/' + index
+    const current = pending.get(key)
+    const request: Request = current ?? { listeners: new Set() }
+    request.listeners.add(receive)
+    if (!current) {
+      pending.set(key, request)
+      request.cancel = enqueueThumbnail(async () => {
+        try {
+          const image = await load(id, index)
+          request.listeners.forEach((notify) => notify(image, ''))
+        } catch (error) {
+          request.listeners.forEach((notify) => notify('', String(error)))
+        } finally {
+          if (pending.get(key) === request) pending.delete(key)
+        }
+      })
+    }
+    return () => {
+      request.listeners.delete(receive)
+      if (!request.listeners.size && pending.get(key) === request) {
+        request.cancel?.()
+        pending.delete(key)
+      }
+    }
   }
 }

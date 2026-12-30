@@ -1732,6 +1732,15 @@ window.timelineTest = async function ({
     trace.unique = await output(await setEdit(board, many))
     assert(trace.unique.reusedParts === 0 && trace.unique.frames === 117, '서로 다른 9개 부분 재사용 방지')
   }
+  if ([
+    'editeditions', 'editdamaged', 'editreceipt', 'editinvalid', 'editseek',
+    'editcancel', 'editrace', 'editempty', 'editunlock',
+  ].includes(scenario)) {
+    return window.editionsTest({
+      scenario, trace, assert, until, refuse, load, go, cut, take, panel, size, snap, click, write,
+      $, all, wait, fit, idle, frame, seek, matchingBoard, setEdit,
+    })
+  }
   if (scenario.startsWith('editbench')) {
     return window.benchmarkTest({
       panel,

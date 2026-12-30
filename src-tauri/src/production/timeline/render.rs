@@ -389,19 +389,7 @@ pub(super) fn movie(
     wav: &Path,
     result: &Path,
 ) -> Res<Value> {
-    let (w, h) = plan.edit.dimensions(preview);
-    let frames = plan.edit.frames();
-    let output = Output {
-        w,
-        h,
-        bitrate: if preview {
-            "1400k"
-        } else if w.min(h) <= 480 {
-            "3300k"
-        } else {
-            "8500k"
-        },
-    };
+    let output = Output::for_plan(plan, preview);
     let parts = parts::split(&plan.edit)?;
     if parts.is_empty() {
         return Err(INVALID.into());
@@ -413,12 +401,38 @@ pub(super) fn movie(
     } else {
         parts::join(ctx, plan, &parts, output, wav, result)?
     };
+    let mut info = inspect(ctx, plan, preview, result)?;
+    info["videoParts"] = json!(parts.len());
+    info["reusedParts"] = json!(parts.len() - unique);
+    Ok(info)
+}
+
+impl Output {
+    fn for_plan(plan: &Plan, preview: bool) -> Self {
+        let (w, h) = plan.edit.dimensions(preview);
+        Self {
+            w,
+            h,
+            bitrate: if preview {
+                "1400k"
+            } else if w.min(h) <= 480 {
+                "3300k"
+            } else {
+                "8500k"
+            },
+        }
+    }
+}
+
+pub(super) fn inspect(ctx: &Job, plan: &Plan, preview: bool, result: &Path) -> Res<Value> {
+    let (w, h) = plan.edit.dimensions(preview);
+    let frames = plan.edit.frames();
     let probe = ctx.probe(result, true)?;
     let streams = items(&probe["streams"])?;
     let [v, a] = streams else {
         return Err(PROBE.into());
     };
-    output.check_video(v, frames, true)?;
+    Output::for_plan(plan, preview).check_video(v, frames, true)?;
     if a["codec_name"] != "aac"
         || a["sample_rate"] != "48000"
         || a["channels"] != 2
@@ -428,7 +442,7 @@ pub(super) fn movie(
     }
     Ok(
         json!({"width":w,"height":h,"fps":24,"videoSec":seconds(v)?,"audioSec":seconds(a)?,
-        "burn":plan.edit.burn,"videoParts":parts.len(),"reusedParts":parts.len()-unique}),
+        "burn":plan.edit.burn}),
     )
 }
 

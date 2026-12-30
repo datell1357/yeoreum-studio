@@ -151,25 +151,72 @@ fn digest(v: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 fn file_hash(path: &Path) -> Res<String> {
-    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::MetadataExt;
+
     let mut f = knowledge::file(path)?;
     let before = f.metadata().map_err(msg)?;
-    let mut hash = Sha256::new();
     let mut buf = vec![0; 128 * 1024];
-    loop {
-        let n = f.read(&mut buf).map_err(msg)?;
-        if n == 0 {
-            break;
+    // Use the system's streaming SHA-256 in every macOS build. Only each
+    // individual read is bounded by CC_LONG, not the size of the movie.
+    #[cfg(target_os = "macos")]
+    let hash = {
+        // CommonCrypto/CommonDigest.h: CC_SHA256_CTX, CC_LONG = uint32_t.
+        #[repr(C)]
+        #[derive(Default)]
+        struct Context {
+            count: [u32; 2],
+            hash: [u32; 8],
+            wbuf: [u32; 16],
         }
-        hash.update(&buf[..n])
-    }
+        extern "C" {
+            fn CC_SHA256_Init(ctx: *mut Context) -> libc::c_int;
+            fn CC_SHA256_Update(
+                ctx: *mut Context,
+                data: *const libc::c_void,
+                len: u32,
+            ) -> libc::c_int;
+            fn CC_SHA256_Final(out: *mut u8, ctx: *mut Context) -> libc::c_int;
+        }
+        let mut ctx = Context::default();
+        let mut out = [0u8; 32];
+        // SAFETY: the context is exclusive, each call consumes only the bytes
+        // just read, and Final writes exactly CC_SHA256_DIGEST_LENGTH bytes.
+        unsafe {
+            CC_SHA256_Init(&mut ctx);
+            loop {
+                let n = f.read(&mut buf).map_err(msg)?;
+                if n == 0 {
+                    break;
+                }
+                CC_SHA256_Update(&mut ctx, buf.as_ptr().cast(), n as u32);
+            }
+            CC_SHA256_Final(out.as_mut_ptr(), &mut ctx);
+        }
+        ws::hex(&out)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let hash = {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        loop {
+            let n = f.read(&mut buf).map_err(msg)?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buf[..n])
+        }
+        ws::hex(&hash.finalize())
+    };
     let after = f.metadata().map_err(msg)?;
     if before.len() != after.len()
         || before.modified().map_err(msg)? != after.modified().map_err(msg)?
+        || before.ctime() != after.ctime()
+        || before.ctime_nsec() != after.ctime_nsec()
+        || !knowledge::regular_original(&after)
     {
         return Err(STALE.into());
     }
-    Ok(ws::hex(&hash.finalize()))
+    Ok(hash)
 }
 fn read_blob(p: &Path, max: u64) -> Res<Vec<u8>> {
     let f = knowledge::file(p)?;

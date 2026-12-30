@@ -54,6 +54,8 @@ export function verifyBundle(app, version, { stapled = false } = {}) {
     'STUDIO_QA_RUN',
     'STUDIO_QA_CANVAS',
     'benchmarkTest',
+    'editionsTest',
+    'editeditions',
     'editbenchlost',
   ]) {
     requireMatch(!data.includes(symbol), '시험 기능 포함')

@@ -1,6 +1,7 @@
 //! STEP 06. No caller supplies a path to an output, decoder, or script.
 use super::*;
 mod audio;
+mod editions;
 mod evidence;
 mod exchange;
 mod footage;
@@ -56,6 +57,21 @@ pub enum Request {
         end: u32,
     },
     Latest,
+    Editions {
+        rev: i64,
+    },
+    EditionFrame {
+        rev: i64,
+        id: i64,
+        hash: String,
+        index: u32,
+    },
+    Redeliver {
+        rev: i64,
+        id: i64,
+        hash: String,
+        approved: bool,
+    },
     Sounds {
         query: String,
     },
@@ -159,7 +175,7 @@ pub(super) fn latest(db: &Connection, project: &str) -> Res<Value> {
 }
 
 // An earlier receipt alone cannot establish that the deliverable and all of its sidecars still exist.
-fn intact(root: &Path, item: &Value) -> Res<()> {
+fn intact(root: &Path, item: &Value) -> Res<Value> {
     let path = resolve(root, string(&item["file"])?)?;
     let dir = path.parent().ok_or(DENIED)?;
     let list = read_blob(&resolve(dir, "파일목록.json")?, 1 << 20)?;
@@ -178,9 +194,12 @@ fn intact(root: &Path, item: &Value) -> Res<()> {
         if !knowledge::valid_part(name) {
             return Err(DENIED.into());
         }
-        player::verified(&resolve(dir, name)?, string(&row["sha256"])?)?;
+        let (file, _) = player::verified(&resolve(dir, name)?, string(&row["sha256"])?)?;
+        if row["bytes"] != file.metadata().map_err(msg)?.len() {
+            return Err(TAMPER.into());
+        }
     }
-    Ok(())
+    Ok(files)
 }
 
 fn source_paths(plan: &Plan) -> String {
@@ -339,6 +358,14 @@ fn manifest(dir: &Path) -> Res<Value> {
     Ok(json!({"hash":ws::sha(&bytes),"count":table.as_object().ok_or(CHANGED)?.len()}))
 }
 
+struct Publication {
+    action: Product,
+    rev: i64,
+    approved: bool,
+    hash: Option<String>,
+    edition: Option<(i64, String)>,
+}
+
 impl Backend {
     pub(super) fn timeline(
         &self,
@@ -436,124 +463,236 @@ impl Backend {
                 }
                 Ok(Value::Null)
             }
+            Editions { rev } => {
+                self.production_scope(p, project, |db, w| editions::list(db, w, project, rev))
+            }
+            EditionFrame {
+                rev,
+                id,
+                hash,
+                index,
+            } => {
+                let (edition, plan) = self.production_scope(p, project, |db, w| {
+                    let plan = Plan::load(db, w, project, rev)?;
+                    let edition = editions::Edition::select(db, project, &plan, id, &hash)?;
+                    Ok((edition, plan))
+                })?;
+                let frame = edition.frame(&plan, index)?;
+                self.production_scope(p, project, |db, w| {
+                    if storage::doc(db, project, DOC)?["rev"] != rev
+                        || w.locate(db, Some(project))? != plan.root
+                    {
+                        return Err(CHANGED.into());
+                    }
+                    Ok(frame)
+                })
+            }
             Produce {
                 action,
                 rev,
                 approved,
                 hash,
-            } => {
-                if !approved {
-                    return Err("편집판과 작업 내용을 먼저 확인하세요.".into());
-                }
-                let _guard = self
-                    .producer
-                    .try_lock()
-                    .map_err(|_| "이미 출력 또는 검수 작업을 진행하고 있습니다.")?;
-                let turn = self.turns.start(&format!("{owner}/edit"))?;
-                let (key, slot_index, label, filename, event) = action.specs();
-                let (plan, profile_config, slot, prior) =
-                    self.production_scope(p, project, |db, w| {
-                        let plan = Plan::load(db, w, project, rev)?;
-                        plan.gate(db, w, project, &[])?;
-                        let slot = folder(&plan.root, ws::SLOTS[slot_index])?;
-                        Ok((plan, w.profile.clone(), slot, available(db, w, project)?))
-                    })?;
-                let temp = tempfile::Builder::new()
-                    .prefix(".edit-")
-                    .tempdir_in(&slot)
-                    .map_err(msg)?;
-                let out = temp.path().join("publish");
-                fs::create_dir(&out).map_err(msg)?;
-                let name = format!("{label}_v{rev:03}_{}", &uid()[..10]);
-                let dest = resolve(&slot, &name)?;
-                let relative = format!("{}/{name}/{filename}", ws::SLOTS[slot_index]);
-                let ctx = render::Job {
-                    app,
-                    dir: temp.path(),
-                    stop: &turn.cancelled,
-                };
-                let mut gaps = vec![];
-                let mut subs = vec![];
-                let mut info = match action {
-                    Product::Preview | Product::Final | Product::Exchange => {
-                        let wav = if action == Product::Exchange {
-                            out.join("편집음성.wav")
-                        } else {
-                            ctx.dir.join("mix.wav")
-                        };
-                        gaps = audio::mix(&ctx, &plan, &wav)?;
-                        subs = render::subtitles(&plan, &out)?;
-                        self.production_scope(p, project, |db, w| {
-                            plan.gate(db, w, project, &gaps)
-                        })?;
-                        if action == Product::Exchange {
-                            exchange::write(&plan, &out, &dest)?
-                        } else {
-                            render::movie(
-                                &ctx,
-                                &plan,
-                                action == Product::Preview,
-                                &wav,
-                                &out.join(filename),
-                            )?
-                        }
-                    }
-                    Product::Verify => {
-                        let movie_hash = hash.as_deref().ok_or(OUTDATED)?;
-                        let movie = ready(&plan.root, &prior, "final", movie_hash)?;
-                        let mut data =
-                            voice::transcribe(&ctx, &profile_config, &movie, &plan.lines())?;
-                        data["movie"] = json!(movie_hash);
-                        data["stamp"] = json!(plan.stamp);
-                        write_new(
-                            &out.join(filename),
-                            &serde_json::to_vec_pretty(&data).map_err(msg)?,
-                        )?;
-                        data
-                    }
-                    Product::Evidence => self.production_scope(p, project, |db, w| {
-                        evidence::write(db, w, project, &plan, &prior, &out)
-                    })?,
-                };
-                ctx.check()?;
-                let digest = file_hash(&out.join(filename))?;
-                let report = manifest(&out)?;
-                self.production_scope(p,project,|db,w|{
-                    let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(msg)?;
-                    let current=Plan::load(&tx,w,project,rev)?;
-                    if current.stamp!=plan.stamp || source_paths(&current)!=source_paths(&plan) || current.root!=plan.root || slot!=resolve(&current.root,ws::SLOTS[slot_index])?
-                        || temp.path().is_symlink() || out.is_symlink() || file_hash(&out.join(filename))?!=digest {
-                        return Err(CHANGED.into())
-                    }
-                    if matches!(action,Product::Evidence|Product::Verify) {
-                        if available(&tx,w,project)?!=prior {return Err(CHANGED.into())}
-                        if let Some(h)=prior["final"]["hash"].as_str(){ready(&plan.root,&prior,"final",h)?;}
-                        info["movie"]=prior["final"]["hash"].clone();
-                    }
-                    if matches!(action,Product::Exchange|Product::Evidence){
-                        info["sourcePaths"]=json!(source_paths(&plan));
-                    }
-                    let notes=current.gate(&tx,w,project,&gaps)?;
-                    let meta=json!({"file":relative,"hash":digest,"stamp":plan.stamp,"rev":rev,"time":now(),
-                        "frames":plan.edit.frames(),"count":plan.edit.clips.len(),"manifest":report,
-                        "captions":subs,"notes":notes,"maxSilence":gaps.iter().copied().fold(0.,f64::max)});
-                    info.as_object_mut().ok_or(CHANGED)?.extend(meta.as_object().ok_or(CHANGED)?.clone());
-                    save_receipt(&tx,project,key,&info)?;
-                    let event_info=json!({"file":relative,"stamp":plan.stamp,"rev":rev,"manifest":report,"kind":key,
-                        "matched":info["matched"],"movie":info["movie"],"frames":plan.edit.frames(),
-                        "overlayCount":plan.edit.overlays.len(),"independentCues":plan.edit.cues.as_ref().map(Vec::len),
-                        "takes":plan.edit.clips.iter().map(|c|json!([c.take,c.start,c.end])).collect::<Vec<_>>()});
-                    let summary=if action==Product::Verify && info["matched"]!=true {"대본과 다른 부분 발견".into()} else {format!("{label} 저장")};
-                    storage::audit(&tx,project,event,&relative,&summary,&event_info,Some(&digest))?;
-                    ctx.check()?;
-                    publish(&out,&dest)?;
-                    if let Err(e)=tx.commit(){
-                        publish(&dest,&out).map_err(|_|"저장 이력이 누락됐습니다. 출력 폴더를 확인하세요.")?;
-                        return Err(msg(e))
-                    }
-                    available(db,w,project)
-                })
-            }
+            } => self.publish_edit(
+                app,
+                owner,
+                profile,
+                project,
+                Publication {
+                    action,
+                    rev,
+                    approved,
+                    hash,
+                    edition: None,
+                },
+            ),
+            Redeliver {
+                rev,
+                id,
+                hash,
+                approved,
+            } => self.publish_edit(
+                app,
+                owner,
+                profile,
+                project,
+                Publication {
+                    action: Product::Final,
+                    rev,
+                    approved,
+                    hash: None,
+                    edition: Some((id, hash)),
+                },
+            ),
         }
+    }
+
+    fn publish_edit(
+        &self,
+        app: &AppHandle,
+        owner: &str,
+        profile: &str,
+        project: &str,
+        request: Publication,
+    ) -> Res<Value> {
+        let p = Some(profile);
+        let Publication {
+            action,
+            rev,
+            approved,
+            hash,
+            edition,
+        } = request;
+        if !approved {
+            return Err("편집판과 작업 내용을 먼저 확인하세요.".into());
+        }
+        let _guard = self
+            .producer
+            .try_lock()
+            .map_err(|_| "이미 출력 또는 검수 작업을 진행하고 있습니다.")?;
+        let turn = self.turns.start(&format!("{owner}/edit"))?;
+        let (key, slot_index, label, filename, event) = action.specs();
+        let (plan, profile_config, slot, prior, original) =
+            self.production_scope(p, project, |db, w| {
+                let plan = Plan::load(db, w, project, rev)?;
+                plan.gate(db, w, project, &[])?;
+                let slot = folder(&plan.root, ws::SLOTS[slot_index])?;
+                let original = edition
+                    .map(|(id, hash)| editions::Edition::select(db, project, &plan, id, &hash))
+                    .transpose()?;
+                Ok((
+                    plan,
+                    w.profile.clone(),
+                    slot,
+                    available(db, w, project)?,
+                    original,
+                ))
+            })?;
+        let temp = tempfile::Builder::new()
+            .prefix(".edit-")
+            .tempdir_in(&slot)
+            .map_err(msg)?;
+        let out = temp.path().join("publish");
+        fs::create_dir(&out).map_err(msg)?;
+        let name = format!("{label}_v{rev:03}_{}", &uid()[..10]);
+        let dest = resolve(&slot, &name)?;
+        let relative = format!("{}/{name}/{filename}", ws::SLOTS[slot_index]);
+        let ctx = render::Job {
+            app,
+            dir: temp.path(),
+            stop: &turn.cancelled,
+        };
+        let mut gaps = vec![];
+        let mut subs = vec![];
+        let mut info = match action {
+            Product::Final if original.is_some() => {
+                let source = original.as_ref().ok_or(CHANGED)?;
+                subs = source.copy_to(&ctx, &plan, &out)?;
+                let movie = out.join(filename);
+                player::verified(&movie, &source.hash)?;
+                let mut info = render::inspect(&ctx, &plan, false, &movie)?;
+                gaps = audio::movie_silence(&ctx, &movie, plan.edit.frames())?;
+                info["origin"] = source.origin();
+                info
+            }
+            Product::Preview | Product::Final | Product::Exchange => {
+                let wav = if action == Product::Exchange {
+                    out.join("편집음성.wav")
+                } else {
+                    ctx.dir.join("mix.wav")
+                };
+                gaps = audio::mix(&ctx, &plan, &wav)?;
+                subs = render::subtitles(&plan, &out)?;
+                self.production_scope(p, project, |db, w| plan.gate(db, w, project, &gaps))?;
+                if action == Product::Exchange {
+                    exchange::write(&plan, &out, &dest)?
+                } else {
+                    render::movie(
+                        &ctx,
+                        &plan,
+                        action == Product::Preview,
+                        &wav,
+                        &out.join(filename),
+                    )?
+                }
+            }
+            Product::Verify => {
+                let movie_hash = hash.as_deref().ok_or(OUTDATED)?;
+                let movie = ready(&plan.root, &prior, "final", movie_hash)?;
+                let mut data = voice::transcribe(&ctx, &profile_config, &movie, &plan.lines())?;
+                data["movie"] = json!(movie_hash);
+                data["stamp"] = json!(plan.stamp);
+                write_new(
+                    &out.join(filename),
+                    &serde_json::to_vec_pretty(&data).map_err(msg)?,
+                )?;
+                data
+            }
+            Product::Evidence => self.production_scope(p, project, |db, w| {
+                evidence::write(db, w, project, &plan, &prior, &out)
+            })?,
+        };
+        ctx.check()?;
+        let report = manifest(&out)?;
+        let digest = match &original {
+            Some(source) => source.hash.clone(),
+            None => file_hash(&out.join(filename))?,
+        };
+        self.production_scope(p, project, |db, w| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(msg)?;
+            let current = Plan::load(&tx, w, project, rev)?;
+            if current.stamp != plan.stamp || source_paths(&current) != source_paths(&plan)
+                || current.root != plan.root || slot != resolve(&current.root, ws::SLOTS[slot_index])?
+                || temp.path().is_symlink() || out.is_symlink() {
+                return Err(CHANGED.into())
+            }
+            let uses_prior = matches!(action, Product::Evidence | Product::Verify);
+            if (uses_prior || original.is_some()) && available(&tx, w, project)? != prior {
+                return Err(CHANGED.into())
+            }
+            if uses_prior {
+                if let Some(h) = prior["final"]["hash"].as_str() {
+                    ready(&plan.root,&prior,"final",h)?;
+                }
+                info["movie"] = prior["final"]["hash"].clone();
+            }
+            if matches!(action,Product::Exchange | Product::Evidence) {
+                info["sourcePaths"] = json!(source_paths(&plan));
+            }
+            let notes = current.gate(&tx, w, project, &gaps)?;
+            let meta = json!({
+                "file": relative, "hash": digest, "stamp": plan.stamp, "rev": rev, "time": now(),
+                "frames": plan.edit.frames(), "count": plan.edit.clips.len(), "manifest": report,
+                "captions": subs, "notes": notes, "maxSilence": gaps.iter().copied().fold(0.,f64::max)
+            });
+            info.as_object_mut().ok_or(CHANGED)?.extend(meta.as_object().ok_or(CHANGED)?.clone());
+            let mut event_info = json!({
+                "file": relative, "stamp": plan.stamp, "rev":rev, "manifest":report, "kind":key,
+                "matched":info["matched"], "movie":info["movie"], "frames":plan.edit.frames(),
+                "overlayCount":plan.edit.overlays.len(), "independentCues":plan.edit.cues.as_ref().map(Vec::len),
+                "takes":plan.edit.clips.iter().map(|c|json!([c.take,c.start,c.end])).collect::<Vec<_>>()
+            });
+            let summary = if let Some(source) = &original {
+                if digest != source.hash || report != source.manifest { return Err(TAMPER.into()) }
+                source.confirm(&tx,project,&current,&out)?;
+                event_info["origin"]=source.origin();
+                "선택한 출력본 그대로 납품".into()
+            } else {
+                if file_hash(&out.join(filename))? != digest { return Err(CHANGED.into()) }
+                if action == Product::Verify && info["matched"] != true {
+                    "대본과 다른 부분 발견".into()
+                } else {
+                    format!("{label} 저장")
+                }
+            };
+            save_receipt(&tx,project,key,&info)?;
+            storage::audit(&tx,project,event,&relative,&summary,&event_info,Some(&digest))?;
+            ctx.check()?;
+            publish(&out,&dest)?;
+            if let Err(e) = tx.commit() {
+                publish(&dest,&out).map_err(|_|"저장 이력이 누락됐습니다. 출력 폴더를 확인하세요.")?;
+                return Err(msg(e))
+            }
+            available(db,w,project)
+        })
     }
 }

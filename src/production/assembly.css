@@ -347,7 +347,7 @@
   border-left: 1px solid var(--stroke);
 }
 .clip-column {
-  container-type: inline-size;
+  content-visibility: auto;
   position: relative;
   padding-right: 2px;
   min-width: 0;
@@ -400,11 +400,9 @@
   font-weight: 540;
   line-height: 18px;
 }
-@container (width < 42px) {
-  .clip-name,
-  .clip-column > button > .truncate {
-    visibility: hidden;
-  }
+.clip-column[data-narrow='true'] .clip-name,
+.clip-column[data-narrow='true'] > button > .truncate {
+  visibility: hidden;
 }
 .clip-column[data-selected='true'] .filmstrip {
   opacity: 1;

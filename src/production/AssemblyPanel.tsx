@@ -41,10 +41,11 @@ import {
   type Receipt,
   type Sound,
   type Source,
-  type Span,
+  type point,
 } from './timeline'
 
 import { CueEditor } from './CueEditor'
+import { Editions } from './Editions'
 import { EffectsPanel } from './EffectsPanel'
 import { RevisionPlan } from './RevisionPlan'
 import { speechWindow } from './revision'
@@ -52,7 +53,7 @@ export type Panel = '편집' | '대사' | '자막' | '효과' | '출력'
 type Props = {
   catalog: Catalog
   assembly: Assembly
-  hit?: Span & { source: number }
+  hit?: ReturnType<typeof point>
   source?: Source
   panel: Panel
   setPanel: (p: Panel) => void
@@ -61,6 +62,7 @@ type Props = {
   move: (from: number, to: number, operation?: 'remove' | 'copy') => void
   replace: (s: Source) => void
   produce: (key: Product) => void
+  onDelivered: () => void
   seek: (n: number) => void
 }
 type Update = (fn: (clip: Clip) => void, group?: string) => void
@@ -358,7 +360,10 @@ function Deliver({
   catalog,
   change,
   produce,
-}: Pick<Props, 'assembly' | 'catalog' | 'change' | 'produce'>) {
+  frame,
+  seek,
+  onDelivered,
+}: Pick<Props, 'assembly' | 'catalog' | 'change' | 'produce' | 'seek' | 'onDelivered'> & { frame: number }) {
   const { query, job, delivery, setDelivery, saveNow } = useSession()
   const { modal, notice } = useStudio()
   const { final, preview, verify, listen, exchange, evidence } = delivery
@@ -418,6 +423,7 @@ function Deliver({
           <Download size={15} />
           최종 영상 렌더
         </button>
+        <Editions frame={frame} seek={seek} onDelivered={onDelivered} />
         {final && (
           <>
             <p className="p-ok">
@@ -545,7 +551,7 @@ export function AssemblyPanel(props: Props) {
               </button>
             </Group>
           ) : panel === '출력' ? (
-            <Deliver {...props} />
+            <Deliver {...props} frame={hit.frame} />
           ) : (
             <>
               <Group

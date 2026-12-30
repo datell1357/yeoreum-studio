@@ -159,7 +159,7 @@ export default function Assembly() {
   }
   function pause() {
     auto.current = false
-    video.current?.pause()
+    if (video.current && !video.current.paused) video.current.pause()
     setPlaying(false)
   }
   async function linked() {
@@ -541,8 +541,10 @@ export default function Assembly() {
                     ref={video}
                     playsInline
                     muted={mutedByDefault}
-                    preload="auto"
-                    onPlaying={() => setPlaying(true)}
+                    // A paused long edit already has a verified still. WebKit's auto preload
+                    // requests the whole file before the editor can respond to a seek.
+                    preload={movie.videoSec >= 60 && !auto.current ? 'metadata' : 'auto'}
+                    onPlaying={(e) => setPlaying(!e.currentTarget.paused)}
                     onTimeUpdate={(e) => {
                       // WKWebView can suspend animation callbacks when the window is covered.
                       const v = e.currentTarget
@@ -681,6 +683,10 @@ export default function Assembly() {
           <AssemblyPanel
             {...{ catalog, assembly, hit, source, panel, change, split, move, replace, produce, seek }}
             setPanel={tab}
+            onDelivered={() => {
+              monitor('final')
+              void send<import('../model').Studio>({ type: 'snapshot' }).then(update).catch(fail)
+            }}
           />,
           reviewDock
         )}

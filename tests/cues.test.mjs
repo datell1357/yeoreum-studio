@@ -13,6 +13,7 @@ import {
   reviseCues,
   selectedCue,
   suggestCue,
+  filmstripRequests,
   thumbnailCounts,
   thumbnailQueue,
 } from '../src/production/cues.ts'
@@ -273,4 +274,41 @@ test('썸네일은 둘씩 처리하고 화면 밖으로 나간 대기 요청은 
   assert.deepEqual(started, [0, 1, 3, 4])
   release[3]()
   release[4]()
+})
+
+test('같은 썸네일의 진행 중 작업만 공유하고 화면 이탈 및 재진입을 구분한다', async () => {
+  const seen = []
+  const jobs = []
+  const ask = filmstripRequests((id, index) => new Promise((resolve) => jobs.push({ id, index, resolve })))
+  const cancel = ask('a', 7, () => seen.push('취소'))
+  ask('a', 7, (value) => seen.push(value))
+  cancel()
+  assert.equal(jobs.length, 1)
+  jobs[0].resolve('첫 화면')
+  await Promise.resolve()
+  assert.deepEqual(seen, ['첫 화면'])
+  const leave = ask('a', 7, () => seen.push('늦은 화면'))
+  leave()
+  ask('a', 7, (value) => seen.push(value))
+  jobs[1].resolve('이전 요청 완료')
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(jobs.length, 3)
+  jobs[2].resolve('다시 확인')
+  await Promise.resolve()
+  assert.deepEqual(seen, ['첫 화면', '다시 확인'])
+})
+
+test('같은 프레임 번호의 다른 원본과 실패 후 재시도는 독립적으로 처리한다', async () => {
+  const calls = []
+  const ask = filmstripRequests(async (id, index) => {
+    calls.push([id, index])
+    if (calls.length === 1) throw Error('연결 확인')
+    return id
+  })
+  const read = (id) => new Promise((resolve) => ask(id, 0, (value, error) => resolve(value || error)))
+  const [first, second] = await Promise.all([read('a'), read('b')])
+  assert.match(first, /연결 확인/)
+  assert.equal(second, 'b')
+  assert.equal(await read('a'), 'a')
+  assert.deepEqual(calls, [['a', 0], ['b', 0], ['a', 0]])
 })

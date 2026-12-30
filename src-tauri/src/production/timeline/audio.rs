@@ -36,7 +36,7 @@ fn input(cmd: &mut Command, path: &Path) -> Res<()> {
     .arg(path);
     Ok(())
 }
-fn decode(ctx: &Job, path: &Path, limit: u32) -> Res<Vec<i16>> {
+fn pcm(ctx: &Job, path: &Path, limit: u32) -> Res<PathBuf> {
     let target = ctx.dir.join(format!("{}.pcm", uid()));
     let mut cmd = ctx.encoder()?;
     input(&mut cmd, path)?;
@@ -57,6 +57,11 @@ fn decode(ctx: &Job, path: &Path, limit: u32) -> Res<Vec<i16>> {
     ])
     .arg(&target);
     ctx.execute(&mut cmd, BAD)?;
+    Ok(target)
+}
+
+fn decode(ctx: &Job, path: &Path, limit: u32) -> Res<Vec<i16>> {
+    let target = pcm(ctx, path, limit)?;
     let bytes = read_blob(&target, (samples(limit) * 2 + 16) as u64).map_err(|_| BAD)?;
     // Only this job's intermediate file. No external paths participate in cleanup.
     fs::remove_file(target).map_err(msg)?;
@@ -133,6 +138,31 @@ impl Silence {
         }
     }
 }
+// Meter the actual approved audio. Replaying today's speech synthesis could change it.
+pub(super) fn movie_silence(ctx: &Job, movie: &Path, frames: u32) -> Res<Vec<f64>> {
+    let mut input = knowledge::file(&pcm(ctx, movie, frames)?)?;
+    let len = input.metadata().map_err(msg)?.len();
+    if !len.is_multiple_of(4) || len.abs_diff(samples(frames) as u64 * 2) > 1024 * 4 {
+        return Err(BAD.into());
+    }
+    let mut left = len as usize;
+    let mut meter = Silence::default();
+    let mut buf = vec![0; 64 * 1024];
+    let mut values = vec![0; buf.len() / 2];
+    while left > 0 {
+        ctx.check()?;
+        let n = left.min(buf.len());
+        input.read_exact(&mut buf[..n]).map_err(msg)?;
+        for (dst, src) in values.iter_mut().zip(buf[..n].as_chunks::<2>().0) {
+            *dst = i16::from_le_bytes(*src)
+        }
+        meter.append(&values[..n / 2]);
+        left -= n;
+    }
+    meter.flush();
+    Ok(meter.gaps)
+}
+
 fn offset(stream: &Value) -> f64 {
     stream["start_time"]
         .as_str()
