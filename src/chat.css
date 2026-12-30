@@ -1,0 +1,219 @@
+.chat-pill,
+.chat {
+  background: var(--panel);
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 4;
+  border: 1px solid #414956;
+  box-shadow: 0 8px 28px #0005;
+}
+.chat-pill {
+  padding-inline: 16px;
+  height: 40px;
+  border-radius: 24px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--soft);
+}
+.chat-pill:hover {
+  background: var(--raised);
+  color: var(--ink);
+}
+.zones:has(.drawer, .side-sheet) ~ .chat-pill {
+  display: none;
+}
+.zones:has(.editor):not(:has(.inspector)) ~ .chat-pill {
+  height: 32px;
+  bottom: 4px;
+  right: 16px;
+  background: var(--well);
+  font-size: 12px;
+}
+.zones:not(:has(.inspector)) .editor-foot {
+  padding-right: 136px;
+}
+.chat {
+  width: 360px;
+  height: min(520px, calc(100dvh - 80px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 16px;
+  animation: surface-in 0.18s var(--ease);
+}
+.chat.docked {
+  top: 48px;
+  right: 0;
+  height: calc(100dvh - 48px);
+  border-radius: 0;
+  border-width: 0 0 0 1px;
+}
+.chat-head {
+  flex: none;
+  height: 48px;
+  border-bottom: 1px solid var(--line);
+  padding-inline: 16px 8px;
+  gap: 4px;
+  cursor: move;
+  touch-action: none;
+}
+.chat-head strong {
+  font-size: 14px;
+  padding-left: 4px;
+}
+.chat.docked .chat-head {
+  cursor: default;
+}
+.messages {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+  gap: 16px;
+}
+.chat-intro {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.chat-intro p {
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
+  max-width: 18em;
+  text-wrap: balance;
+}
+.chat-intro .btn {
+  margin-top: 8px;
+}
+.bubble,
+.chat-state {
+  font-size: 13px;
+  line-height: 1.65;
+  max-width: 98%;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.bubble p {
+  white-space: pre-wrap;
+}
+.bubble.user {
+  max-width: 88%;
+  padding: 10px 14px;
+  border-radius: 12px 12px 4px;
+  background: #303845;
+  align-self: flex-end;
+}
+.bubble.notice b {
+  color: var(--orange);
+}
+.bubble small {
+  color: var(--muted);
+}
+.bubble details,
+.chat-state button {
+  margin-top: 8px;
+}
+.bubble details {
+  background: var(--well);
+  border-radius: 8px;
+  padding: 8px;
+}
+.bubble details p {
+  max-height: 192px;
+  overflow: auto;
+  margin-block: 8px;
+}
+.composer {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  background: var(--input);
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+  padding: 8px;
+  margin: 0 12px 12px;
+}
+.composer:focus-within {
+  border-color: var(--dim);
+}
+.composer textarea,
+.composer textarea:focus {
+  box-shadow: none;
+  background: transparent;
+  border: none;
+  outline: none;
+  padding: 4px 6px;
+  font-size: 14px;
+  height: 64px;
+  max-height: 160px;
+  resize: none;
+}
+.compose-tools {
+  gap: 4px;
+}
+.model-pick {
+  gap: 4px;
+  max-width: 144px;
+  font-size: 12px;
+  color: var(--soft);
+  height: 32px;
+  padding: 0 6px;
+}
+.model-pick:hover {
+  background: var(--raised);
+}
+.compose-tools small {
+  color: var(--muted);
+}
+.compose-tools .send:not(:disabled) {
+  background: var(--action);
+  color: var(--on-action);
+  border-radius: 50%;
+}
+.compose-tools .send:disabled {
+  background: var(--raised);
+}
+.ref-list {
+  overflow: auto;
+  gap: 4px;
+  max-width: 100%;
+}
+.ref-list button {
+  flex: none;
+  background: var(--raised);
+  height: 24px;
+  border-radius: 6px;
+  font-size: 12px;
+  max-width: 152px;
+  padding: 0 8px;
+}
+.mention-list {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  right: 0;
+  border: 1px solid var(--stroke);
+  background: var(--panel);
+  border-radius: 12px;
+  padding: 8px;
+  max-height: 232px;
+  overflow: auto;
+  box-shadow: 0 12px 24px #0005;
+}
+.mention-list button {
+  justify-content: flex-start;
+  padding: 0 8px;
+  height: 32px;
+  width: 100%;
+  font-size: 13px;
+}
+.mention-list button:first-child,
+.mention-list button:hover {
+  background: var(--raised);
+}
