@@ -18,6 +18,9 @@ import {
 } from 'lucide-react'
 import { runAgent, type Proposal, type ConversationLine } from './agent-loop'
 import { dispatcher } from './agent-dispatch'
+import { useSession } from './production/session'
+import { direction, directionsHelp, observeScene, quickReads } from './production/direction'
+import { current, cutAt, pad } from './production/production'
 import { insertDictation } from './dictation-text'
 import { assetRef, wikiRef } from './Sidebar'
 import { STATUS, PROVIDERS, matches, titleOf, type Asset, type Reference } from './model'
@@ -33,12 +36,19 @@ type Props = {
   dictate: number
 }
 const proposalNames = {
+  scene_edit: '제작 변경안',
   project_create: '작품 만들기',
   script_edit: '대본 초안',
   status_md_update: '상태 문서 수정',
 }
 export default function Chat({ visible, setVisible, reference, clearReference, dictate }: Props) {
   const { state, active, send, doc, apply, draft, modal, fail, notice, titles } = useStudio()
+  const studio = useSession()
+  const editing = studio.phase > 1 && !!active
+  const chatName = editing ? '제작 채팅' : '기획 채팅'
+  const producer = useRef(studio)
+  producer.current = studio
+  const [response, respond] = useState('')
   const { prefs } = state.profile
   const project = active?.id ?? null,
     context = state.profile.id + '/' + (project ?? 'library')
@@ -96,7 +106,7 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
   }, [visible])
   useEffect(() => {
     if (thread.current) thread.current.scrollTop = thread.current.scrollHeight
-  }, [visible, lines, status, waiting])
+  }, [visible, lines, status, waiting, response])
   useEffect(() => {
     if (!visible || query === undefined) {
       setChoices([])
@@ -167,7 +177,16 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
       return
     }
     if (op === 'send') {
-      if (value.trim().length + text.length > 2799) {
+      if (text.trim() && editing && (value.trim().startsWith('/') || text.trim().startsWith('/'))) {
+        void sendQuick({
+          token,
+          ack: true,
+          accepted: false,
+          status: '기존 입력을 먼저 정리하세요. 제작 명령은 한 번에 하나씩 받습니다.',
+        })
+        return
+      }
+      if (value.trim().length + text.length + (text ? 1 : 0) > 2800) {
         void sendQuick({ token, ack: true, accepted: false, status: '앱에서 기존 초안을 먼저 정리하세요.' })
         return
       }
@@ -193,11 +212,28 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
         ready: ready && !voice,
         busy,
         model,
-        title: active ? titleOf(active) : '기획 채팅',
-        reply: lines.at(-1)?.body.slice(-700) ?? '',
+        title: active
+          ? titleOf(active) + (editing && studio.ready ? ' · ' + studio.row.code : '')
+          : '기획 채팅',
+        reply: editing && response ? response.slice(-700) : (lines.at(-1)?.body.slice(-700) ?? ''),
         status: status || '전송 전에 앱에서 확인합니다.',
       })
-  }, [quick, context, model, choice, active, lines, status, ready, busy, voice])
+  }, [
+    quick,
+    context,
+    model,
+    choice,
+    active,
+    lines,
+    status,
+    ready,
+    busy,
+    voice,
+    editing,
+    response,
+    studio.ready,
+    studio.row.code,
+  ])
   async function endVoice(cancelled: boolean) {
     const id = session.current
     if (!id) return
@@ -339,7 +375,13 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
             image: round === 1 ? image : null,
           })
         },
-        execute: dispatcher(send, state, active, (p) => proposals.push(p)),
+        execute: dispatcher(
+          send,
+          state,
+          active,
+          (p) => proposals.push(p),
+          () => producer.current
+        ),
         observe: (receipt) =>
           setStatus(receipt.ok ? '자료 ' + receipt.no + '건 확인' : '자료 요청이 중단됐습니다.'),
       })
@@ -380,12 +422,85 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
       }
     }
   }
+  function localCommand(command: string, proposal?: Proposal) {
+    try {
+      if (!editing || !studio.ready || studio.flags.current.busy)
+        throw Error('제작 화면을 열고 진행 중인 작업을 마치세요.')
+      const data = studio.latest.current
+      const { shot, code } = current(data)
+      const frame = studio.time.current()
+      const { cut, i } = cutAt(shot.cuts, frame)
+      if (proposal && (proposal.scene !== shot.id || proposal.cut !== cut.id))
+        throw Error('제안받은 씬과 컷으로 돌아간 뒤 적용하세요.')
+      if (!proposal && (command === '/도움말' || Object.hasOwn(quickReads, command))) {
+        respond(
+          command === '/도움말'
+            ? directionsHelp
+            : observeScene(quickReads[command], data, frame, studio.allVersions)
+        )
+        if (command === text.trim()) setText('')
+        return
+      }
+      const plan = direction(command, data, frame)
+      if (!plan.change && !studio.renderNow.current)
+        throw Error('연출안을 열고 3D 소품을 확인한 뒤 출력하세요.')
+      studio.time.stop()
+      const label = code + ' · 컷 ' + pad(i + 1)
+      modal({
+        kind: 'confirm',
+        title: plan.change ? '제작 초안에 적용할까요?' : '프리비즈를 출력할까요?',
+        note: label + '\n' + plan.title,
+        action: plan.change ? '한 건 적용' : '출력 시작',
+        run: () => {
+          const session = producer.current
+          if (
+            !alive.current ||
+            !session.ready ||
+            session.flags.current.busy ||
+            session.latest.current !== data ||
+            cutAt(shot.cuts, session.time.current()).cut.id !== plan.cut
+          ) {
+            notice('편집 상태가 바뀌었습니다. 다시 확인하세요.', true)
+            return
+          }
+          if (plan.change) {
+            session.edit(plan.change)
+            session.move(plan.phase)
+            if (plan.phase === 2) session.setSheetTab('빌더')
+            if (plan.phase === 4) {
+              session.setTab(plan.tool === 'canvas_add_node' ? '캔버스' : '블록')
+              if (plan.field) session.setField(plan.field)
+            }
+            if (plan.panel) session.setPanel(plan.panel)
+            if (plan.select) session.setSelected(plan.select)
+            respond(label + ' · ' + plan.title + '\n초안에 반영했습니다. ⌘Z로 되돌릴 수 있습니다.')
+          } else if (session.renderNow.current) {
+            session.renderNow.current()
+            respond(label + ' · 출력 요청을 전달했습니다. 연출안에서 진행 상태를 확인하세요.')
+          } else {
+            notice('연출안에서 소품을 확인한 뒤 다시 출력하세요.', true)
+            return
+          }
+          if (!proposal) {
+            setText('')
+            setRefs([])
+          }
+        },
+      })
+    } catch (e) {
+      fail(e)
+    }
+  }
   function submit() {
+    if (!text.trim() || busy || voice || !ready) return
+    if (editing && text.trim().startsWith('/')) {
+      localCommand(text.trim())
+      return
+    }
     if (!choice) {
       modal({ kind: 'settings', tab: 'AI 연결' })
       return
     }
-    if (!text.trim() || busy || voice) return
     const pic = refs.find((r) => r.image && text.includes('@{' + r.title + '}'))
     const note =
       model +
@@ -394,13 +509,17 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
       '\n구독 한도 또는 API 요금이 적용될 수 있습니다.'
     modal({
       kind: 'confirm',
-      title: '기획 요청을 보낼까요?',
+      title: editing ? '제작 요청을 보낼까요?' : '기획 요청을 보낼까요?',
       note,
       action: '한 번 보내기',
       run: () => void run(),
     })
   }
   function proposal(p: Proposal) {
+    if (p.tool === 'scene_edit') {
+      localCommand(p.text, p)
+      return
+    }
     if (p.tool === 'project_create') {
       modal({ kind: 'create', seed: { title: p.title, summary: p.text } })
       return
@@ -430,9 +549,9 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
   }
   if (!visible)
     return (
-      <button className="chat-pill" onClick={() => setVisible(true)} title="기획 채팅 ⌘J">
+      <button className="chat-pill" onClick={() => setVisible(true)} title={chatName + ' ⌘J'}>
         <MessageCircle size={17} />
-        {busy ? '응답 확인' : '기획 채팅'}
+        {busy ? '응답 확인' : chatName}
         <kbd>⌘J</kbd>
       </button>
     )
@@ -441,7 +560,7 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
       ref={box}
       className={'chat' + (docked ? ' docked' : '')}
       style={position && !docked ? { left: position.x, top: position.y } : undefined}
-      aria-label="기획 채팅"
+      aria-label={chatName}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault()
@@ -455,7 +574,7 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
     >
       <div className="chat-head row" onPointerDown={drag}>
         <MessageCircle size={17} />
-        <strong className="grow">기획 채팅</strong>
+        <strong className="grow">{chatName}</strong>
         <IconButton label={docked ? '도킹 해제' : '오른쪽 고정'} onClick={() => dock(!docked)}>
           {docked ? <PinOff size={16} /> : <PanelRightOpen size={16} />}
         </IconButton>
@@ -464,11 +583,15 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
         </IconButton>
       </div>
       <div className="messages" ref={thread} role="log">
-        {!lines.length && (
+        {!lines.length && !(editing && response) && (
           <div className="chat-intro">
             <img src="/studio.png" alt="" width="56" height="56" />
             <b>{active ? titleOf(active) : '작품 기획'}</b>
-            <p>위키와 시트를 참조해 대본을 검토하거나 다음 장면을 구상하세요.</p>
+            <p>
+              {editing
+                ? '현재 컷을 조회하고 렌즈와 동선, 대사를 바꿀 수 있습니다. /로 시작하는 명령은 이 Mac에서 처리합니다.'
+                : '위키와 시트를 참조해 대본을 검토하거나 다음 장면을 구상하세요.'}
+            </p>
             {!choice && (
               <button className="btn" onClick={() => modal({ kind: 'settings', tab: 'AI 연결' })}>
                 AI 연결 설정
@@ -487,12 +610,18 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
                 <p>{p.text}</p>
                 <button className="btn" onClick={() => proposal(p)}>
                   <FilePenLine size={14} />
-                  초안 열기
+                  {p.tool === 'scene_edit' ? '변경안 확인' : '초안 열기'}
                 </button>
               </details>
             ))}
           </div>
         ))}
+        {editing && response && (
+          <div className="bubble local-result">
+            <b>이 Mac에서 처리</b>
+            <p>{response}</p>
+          </div>
+        )}
         {busy && (
           <div className="chat-state">
             {waiting ? (
@@ -508,6 +637,13 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
           </div>
         )}
       </div>
+      {editing && !busy && !voice && (
+        <div className="chat-commands">
+          <button onClick={() => localCommand('/현재')}>현재 컷</button>
+          <button onClick={() => localCommand('/배치')}>배치 확인</button>
+          <button onClick={() => localCommand('/도움말')}>명령어 보기</button>
+        </div>
+      )}
       <div className="composer">
         {refs.length > 0 && (
           <div className="row ref-list">
@@ -539,8 +675,8 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
         )}
         {voice && <p className="note warning">{preview}</p>}
         <textarea
-          aria-label="기획 요청"
-          placeholder="질문을 쓰거나 @로 참조 추가"
+          aria-label={editing ? '제작 요청' : '기획 요청'}
+          placeholder={editing ? '질문 또는 /렌즈 50, /배우 1 걷기' : '질문을 쓰거나 @로 참조 추가'}
           maxLength={2800}
           readOnly={busy || !!voice}
           ref={editor}
@@ -563,7 +699,7 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
             <span className="truncate">{model}</span>
             <ChevronDown size={13} />
           </button>
-          <small>수동</small>
+          <small>{editing && text.trim().startsWith('/') ? '로컬' : '수동'}</small>
           <span className="grow" />
           <IconButton
             label="자료 참조"

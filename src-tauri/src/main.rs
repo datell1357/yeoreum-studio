@@ -6,35 +6,38 @@ mod api;
 mod asset_watcher;
 mod chat;
 mod commands;
-mod inspection;
-mod rule_gate;
-mod studio;
-mod watcher;
-mod wiki_engine;
-mod workspace_sync;
-// Quote dispatch and settlement are private until generation adapters are enabled.
-#[cfg_attr(not(test), allow(dead_code))]
 mod credit_budget;
 mod dictation;
+mod inspection;
 mod knowledge;
+mod production;
 #[cfg(feature = "app-qa")]
 mod qa;
 mod quick_chat;
+mod rule_gate;
 mod storage;
+mod studio;
+mod watcher;
+mod wiki_engine;
 #[cfg(test)]
 mod workflow_tests;
+mod workspace_sync;
 use storage::Res;
-use tauri::{
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager,
-};
+#[cfg(not(feature = "app-qa"))]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::Manager;
 
 extern "C" {
     fn ys_fit_workspace(window: *mut std::ffi::c_void);
 }
 fn main() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(feature = "app-qa")]
+    let builder = builder.activate_ignoring_other_apps(false);
+    let app = builder
         .setup(|app| {
+            #[cfg(feature = "app-qa")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             #[cfg(not(feature = "app-qa"))]
             let data = app.path().app_data_dir()?;
             #[cfg(feature = "app-qa")]
@@ -49,6 +52,7 @@ fn main() {
                 .get_webview_window("main")
                 .ok_or("메인 창을 찾을 수 없습니다.")?;
             unsafe { ys_fit_workspace(window.ns_window()?) };
+            #[cfg(not(feature = "app-qa"))]
             if let Some(icon) = app.default_window_icon() {
                 TrayIconBuilder::new()
                     .icon(icon.clone())
@@ -93,6 +97,8 @@ fn main() {
             quick_chat::quick_chat,
             qa::verify
         ]);
-    app.run(tauri::generate_context!())
-        .expect("여름스튜디오 시작 실패");
+    let context = tauri::generate_context!();
+    #[cfg(feature = "app-qa")]
+    let context = qa::background_context(context);
+    app.run(context).expect("여름스튜디오 시작 실패");
 }

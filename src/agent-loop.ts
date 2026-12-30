@@ -1,3 +1,4 @@
+import { instructions, observations } from './production/direction.ts'
 import {
   checkpoint,
   fingerprint,
@@ -9,7 +10,9 @@ import {
 export type Call = { tool: string; args: Record<string, string> }
 export type Receipt = { no: number; tool: string; ok: boolean; result: unknown }
 export type Proposal = {
-  tool: 'project_create' | 'status_md_update' | 'script_edit'
+  tool: 'project_create' | 'status_md_update' | 'script_edit' | 'scene_edit'
+  scene?: string
+  cut?: string
   text: string
   title?: string
 }
@@ -28,6 +31,8 @@ type Options = {
   stopped: () => boolean
 }
 const tools: Record<string, string[]> = {
+  ...Object.fromEntries(observations.map((key) => [key, []])),
+  ...Object.fromEntries(instructions.map((key) => [key, ['text']])),
   wiki_l0_context: [],
   wiki_query: ['q'],
   wiki_read: ['rel'],

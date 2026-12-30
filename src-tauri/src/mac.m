@@ -19,8 +19,45 @@ NSRect ys_visible_frame(NSRect frame, NSRect area) {
 }
 @end
 
+#ifdef STUDIO_QA
+static bool qaIsolated = true;
+bool ys_qa_background(void *handle) {
+    NSWindow *w=(__bridge NSWindow *)handle;
+    BOOL intersects=NO;
+    for (NSScreen *screen in NSScreen.screens) {
+        if (NSIntersectsRect(screen.frame,w.frame)) intersects=YES;
+    }
+    BOOL isolated=w.alphaValue==0 && !intersects && w.ignoresMouseEvents && !w.isKeyWindow && !NSApp.isActive;
+    if (!isolated) NSLog(@"격리 확인 · 투명도 %.2f · 화면 교차 %d · 포인터 차단 %d · 포커스 %d · 활성 %d · 레벨 %ld",w.alphaValue,intersects,w.ignoresMouseEvents,w.isKeyWindow,NSApp.isActive,(long)w.level);
+    qaIsolated=qaIsolated && isolated;
+    return qaIsolated;
+}
+void ys_qa_place(NSWindow *window) {
+    window.alphaValue=0;
+    window.ignoresMouseEvents=YES;
+    // AppKit constrains windows with title bars to a connected display.
+    if (window.styleMask & NSWindowStyleMaskTitled) {
+        window.styleMask = NSWindowStyleMaskBorderless;
+    }
+    window.hasShadow=NO;
+    window.animationBehavior=NSWindowAnimationBehaviorNone;
+    window.excludedFromWindowsMenu=YES;
+    window.hidesOnDeactivate=NO;
+    window.level=CGWindowLevelForKey(kCGDesktopWindowLevelKey)-1;
+    CGFloat origin=0;
+    for (NSScreen *screen in NSScreen.screens) origin=MIN(origin,NSMinX(screen.frame));
+    [window setFrameOrigin:NSMakePoint(origin-12000,120)];
+    [window orderBack:nil];
+    [window setFrameOrigin:NSMakePoint(origin-12000,120)];
+    NSLog(@"검증 격리 %d · %@",ys_qa_background((__bridge void *)window),NSStringFromRect(window.frame));
+}
+#endif
 void ys_fit_workspace(void *handle) {
     NSWindow *window = (__bridge NSWindow *)handle;
+#ifdef STUDIO_QA
+    ys_qa_place(window);
+    return;
+#endif
     [window ys_fitToDisplay:nil];
     // The selector observer is weak. Don't resize on normal moves or drags.
     [NSNotificationCenter.defaultCenter addObserver:window
@@ -145,6 +182,7 @@ void ys_snapshot(void *handle, const char *path) {
     NSString *destination = [NSString stringWithUTF8String:path];
     WKSnapshotConfiguration *cfg = [WKSnapshotConfiguration new];
     cfg.afterScreenUpdates = YES;
+    ys_qa_background((__bridge void *)view.window);
     NSLog(@"창 %@ 레이아웃 %@ 웹뷰 %@ 표시 %@", NSStringFromRect(view.window.frame), NSStringFromRect(view.window.contentLayoutRect), NSStringFromRect(view.bounds), NSStringFromRect(view.visibleRect));
     cfg.rect = NSMakeRect(0, 0, view.window.contentLayoutRect.size.width, view.window.contentLayoutRect.size.height);
     cfg.snapshotWidth = @(cfg.rect.size.width / view.window.backingScaleFactor);

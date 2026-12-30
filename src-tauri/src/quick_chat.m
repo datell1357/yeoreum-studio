@@ -151,7 +151,7 @@ static NSTextView *area(NSView *parent, NSRect frame, NSString *name, BOOL edit)
 - (BOOL)sessionVisible { return self.visible; }
 - (NSArray<NSString *> *)currentVoiceTarget {
     if (!self.sessionVisible || !self.owner.length || !self.token.length ||
-        !self.context.length || !self.choice.length || !self.ready ||
+        !self.context.length || !self.ready ||
         self.waiting || self.submitting || self.editor.hasMarkedText) return nil;
     return @[self.owner, self.token, self.context, self.choice, self.model.title];
 }
@@ -226,11 +226,19 @@ static NSTextView *area(NSView *parent, NSRect frame, NSString *name, BOOL edit)
     self.voice = ++nextVoice;
     self.status.stringValue = @"준비 중…";
     self.mic.image = [NSImage imageWithSystemSymbolName:@"checkmark" accessibilityDescription:@"음성 입력 확인"];
-    self.mic.accessibilityLabel = self.mic.toolTip = @"말 마치고 보내기 · Esc 취소";
+    self.mic.accessibilityLabel = self.mic.toolTip = @"말 마치고 입력 · Esc 취소";
     [self refresh];
+#ifndef STUDIO_QA
     if (self.voice) ys_dictate(self.voice,voiceEvent);
+#endif
 }
 - (void)sendEvent:(NSEvent *)event {
+    if (event.type == NSEventTypeKeyDown && event.keyCode == 49 &&
+        (event.modifierFlags & (NSEventModifierFlagOption | NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagShift)) == NSEventModifierFlagOption &&
+        !self.editor.hasMarkedText) {
+        if (!event.isARepeat) [self dictate:nil];
+        return;
+    }
     if (event.type == NSEventTypeKeyDown && self.voice) {
         if (event.keyCode == 53) { [self cancelVoice]; return; }
         if (event.keyCode == 36 || event.keyCode == 76) { [self dictate:nil]; return; }
@@ -327,6 +335,10 @@ void ys_quick_toggle(const char *owner, const char *token) {
     panel.ready = panel.waiting = panel.submitting = NO;
     panel.editor.editable = YES;
     [panel refresh];
+#ifdef STUDIO_QA
+    extern void ys_qa_place(NSWindow *);
+    ys_qa_place(panel);
+#else
     NSPoint cursor = NSEvent.mouseLocation;
     NSScreen *screen = NSScreen.mainScreen;
     for (NSScreen *s in NSScreen.screens) if (NSPointInRect(cursor, s.frame)) screen = s;
@@ -335,6 +347,7 @@ void ys_quick_toggle(const char *owner, const char *token) {
         MAX(NSMinX(f) + 8, cursor.x - panel.frame.size.width / 2));
     [panel setFrameTopLeftPoint:NSMakePoint(x,NSMaxY(f)-6)];
     [panel makeKeyAndOrderFront:nil];
+#endif
     [panel makeFirstResponder:panel.editor];
     [panel event:@"open"];
 }
@@ -370,3 +383,40 @@ bool ys_quick_update(const char *owner, const char *payload) {
     [panel refresh];
     return false;
 }
+#ifdef STUDIO_QA
+#import <Speech/Speech.h>
+// Exercise AppKit and both native/webview callbacks. The test binary never starts a microphone here.
+int32_t ys_quick_verify(int32_t mode) {
+    if (mode == 3) {
+        // No permission request and no audio capture.
+        SFSpeechRecognizer * recognizer = [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale localeWithLocaleIdentifier:@"ko-KR"]];
+        return (recognizer != nil) | (recognizer.supportsOnDeviceRecognition ? 2 : 0)
+            | (SFSpeechRecognizer.authorizationStatus == SFSpeechRecognizerAuthorizationStatusAuthorized ? 4 : 0);
+    }
+    if (!panel || !panel.visible || !panel.ready || !panel.mic.enabled || !panel.context.length ||
+        !panel.heading.stringValue.length || !NSEqualSizes(panel.frame.size, NSMakeSize(428,310))) return 0;
+    if (mode == 0) return 1;
+    if (mode == 1) {
+        panel.editor.string = @"/렌즈";
+        panel.editor.selectedRange = NSMakeRange(panel.editor.string.length,0);
+        NSEvent *key = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+            modifierFlags:NSEventModifierFlagOption timestamp:0 windowNumber:panel.windowNumber
+            context:nil characters:@" " charactersIgnoringModifiers:@" " isARepeat:NO keyCode:49];
+        [panel sendEvent:key];
+        uint64_t id = panel.voice;
+        if (!id) return -1;
+        voiceEvent(id,1,"50",0);
+        if (![panel.editor.string isEqualToString:@"/렌즈"] || panel.send.enabled) return -2;
+        voiceEvent(id,3,"50밀리",0);
+        voiceEvent(id,3,"잘못된 중복",0);
+        if (![panel.editor.string isEqualToString:@"/렌즈 50밀리"] || !panel.send.enabled || panel.submitting) return -3;
+        return 1;
+    }
+    if (mode == 2 && [panel.editor.string isEqualToString:@"/렌즈 50밀리"]) {
+        [panel.send performClick:nil];
+        // AppKit can service the acknowledgement inside performClick.
+        return panel.submitting || panel.waiting || !panel.token ? 1 : -4;
+    }
+    return -5;
+}
+#endif

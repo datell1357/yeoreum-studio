@@ -1,3 +1,5 @@
+import type { Session } from './production/session.ts'
+import { direction, observeScene, instructions, observations } from './production/direction.ts'
 import type { Call, Proposal } from './agent-loop.ts'
 import {
   STATUS,
@@ -8,16 +10,34 @@ import {
   type Send,
   type Studio,
   type WikiContext,
-} from './model'
+} from './model.ts'
 export function dispatcher(
   send: Send,
   state: Studio,
   project: Project | null,
-  propose: (p: Proposal) => void
+  propose: (p: Proposal) => void,
+  session?: () => Session
 ) {
   const id = project?.id
   return async function execute({ tool, args }: Call): Promise<unknown> {
     const { q, rel } = args
+    if (observations.includes(tool) || instructions.includes(tool)) {
+      const editor = session?.()
+      if (!id || !editor?.ready || editor.phase === 1 || editor.flags.current.busy)
+        throw Error('제작 화면에서 사용할 수 있습니다.')
+      const data = editor.latest.current,
+        frame = editor.time.current()
+      if (observations.includes(tool)) return observeScene(tool, data, frame, editor.allVersions)
+      const plan = direction(args.text, data, frame)
+      if (plan.tool !== tool) throw Error('제작 명령과 도구가 다릅니다.')
+      propose({ tool: 'scene_edit', text: args.text, scene: plan.scene, cut: plan.cut })
+      return {
+        proposed: true,
+        saved: false,
+        approval: '사용자의 적용 확인 대기',
+        preview: plan.title.slice(0, 280),
+      }
+    }
     switch (tool) {
       case 'wiki_l0_context':
         return (await send<WikiContext>({ type: 'context', project: id, query: { text: '' } })).l0

@@ -9,6 +9,9 @@ export type Project = {
   summary: string
   updated_at: number
   covers: Cover[]
+  final_video: string | null
+  final_count: number
+  final_mtime: number
   card_count: number
   asset_count: number
   slots: number[]

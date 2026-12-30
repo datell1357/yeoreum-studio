@@ -230,7 +230,7 @@ pub struct Board {
 fn col(step: u8) -> u8 {
     step.saturating_sub(1).max(1)
 }
-fn geometry(board: &Board) -> bool {
+pub(crate) fn geometry(board: &Board) -> bool {
     let nodes = &board.nodes;
     if nodes.len() < 2 || nodes.len() > 2000 || board.edges.len() > 20000 {
         return false;

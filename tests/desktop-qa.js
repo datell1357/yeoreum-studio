@@ -37,10 +37,10 @@
   }
   const button = (txt, scope = '') => all(scope + ' button').find((b) => b.textContent.trim() === txt)
   const key = async (code, k, metaKey = true) => {
-    window.dispatchEvent(
-      new KeyboardEvent('keydown', { key: k, code, metaKey, bubbles: true, cancelable: true })
-    )
+    const event = new KeyboardEvent('keydown', { key: k, code, metaKey, bubbles: true, cancelable: true })
+    window.dispatchEvent(event)
     await wait(75)
+    return event.defaultPrevented
   }
   const esc = () => key('Escape', 'Escape', false)
   const write = async (sel, value) => {
@@ -89,13 +89,16 @@
       .filter((e) => e.scrollWidth > e.clientWidth + 1)
       .map((e) => e.className || e.tagName),
   })
-  const snap = async (label) => {
-    await wait(280)
-    // WebKit suspends animation timelines in an obscured window. Capture the settled frame.
+  function finishTransitions() {
+    // WebKit suspends CSS transitions when the window is off-screen.
     for (const motion of document.getAnimations()) {
       if (motion.effect?.getTiming().iterations !== Infinity && motion.playState !== 'finished')
         motion.finish()
     }
+  }
+  const snap = async (label) => {
+    await wait(280)
+    finishTransitions()
     await wait(80)
     const details = shape()
     await call('snap', label)
@@ -231,6 +234,11 @@
     await close()
     await key('KeyJ', 'j')
     await el('.chat')
+    finishTransitions()
+    await until(
+      () => rect('.chat')[2] === 360 && rect('.chat')[3] === 520,
+      '플로팅 채팅 열림 애니메이션 완료'
+    )
     assert(rect('.chat')[2] === 360 && rect('.chat')[3] === 520, '플로팅 채팅 크기')
     await click('button[aria-label="자료 참조"]')
     await el('.mention-list button')
@@ -297,8 +305,12 @@
     await key('BracketRight', ']')
     await click(button('다음 회차 만들기', '.inspector'))
     await click('#create')
-    await until(() => $('.progress-card') && $('#profile').textContent.includes('02화'), '다음 회차')
-    await key('Digit1', '1')
+    await until(
+      () =>
+        readyDoc() && $('.progress-card') && $('#profile').textContent.includes('02화') && !$('dialog[open]'),
+      '다음 회차'
+    )
+    assert(await key('Digit1', '1'), '두 번째 회차 직후 첫 단축키 처리')
     await until(() => all('.work-card').length === 2, '회차 두 개')
     await click(button('단편', '.filters'))
     assert(!$('.work-card'), '단편 필터')
@@ -458,7 +470,28 @@
   }
   try {
     await until(() => window.__TAURI_INTERNALS__ && $('#root'), '앱 초기화')
-    await { create, reopen, linked }[scenario]()
+    if (['create', 'reopen', 'linked'].includes(scenario)) await { create, reopen, linked }[scenario]()
+    else
+      await window.productionTest({
+        scenario,
+        trace,
+        $,
+        all,
+        button,
+        click,
+        el,
+        key,
+        snap,
+        size,
+        wait,
+        readyDoc,
+        write,
+        geometry,
+        assert,
+        until,
+        rect,
+        esc,
+      })
     assert(!errors.length, '웹뷰 실행 오류 없음')
     trace.ok = true
   } catch (e) {

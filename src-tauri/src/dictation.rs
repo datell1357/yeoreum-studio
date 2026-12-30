@@ -101,7 +101,14 @@ pub fn dictation_start(
         key,
         events,
     });
-    unsafe { ys_dictate(id, receive) };
+    if cfg!(feature = "app-qa") {
+        // Exercise the same callback and Tauri channel without microphone access.
+        drop(active);
+        receive(id, 0, c"".as_ptr(), 0.);
+        receive(id, 1, c"오십".as_ptr(), 0.);
+    } else {
+        unsafe { ys_dictate(id, receive) };
+    }
     Ok(())
 }
 
@@ -119,6 +126,13 @@ pub fn dictation_control(
     else {
         return Ok(());
     };
+    if cfg!(feature = "app-qa") && !cancel {
+        let id = s.id;
+        drop(active);
+        receive(id, 3, c"50밀리".as_ptr(), 0.);
+        receive(id, 3, c"중복".as_ptr(), 0.);
+        return Ok(());
+    }
     unsafe { ys_end_dictation(s.id, cancel) };
     if cancel {
         *active = None;

@@ -56,7 +56,9 @@ pub fn quick_chat(window: Window, state: Value) -> Res<()> {
     window
         .run_on_main_thread(move || {
             // Only an open, matching panel may request a foreground transition.
-            if unsafe { ys_quick_update(owner.as_ptr(), payload.as_ptr()) } {
+            if unsafe { ys_quick_update(owner.as_ptr(), payload.as_ptr()) }
+                && !cfg!(feature = "app-qa")
+            {
                 let _ = target.unminimize();
                 let _ = target.show();
                 let _ = target.set_focus();

@@ -7,6 +7,20 @@ use tauri::{
     Manager, Webview, WebviewWindow,
 };
 
+pub fn background_context(mut context: tauri::Context<tauri::Wry>) -> tauri::Context<tauri::Wry> {
+    for w in &mut context.config_mut().app.windows {
+        // No window may be ordered in until its native off-screen guard is installed.
+        w.visible = false;
+        w.focus = false;
+        w.focusable = false;
+        w.skip_taskbar = true;
+        w.center = false;
+        w.x = Some(-32000.);
+        w.y = Some(120.);
+        w.background_throttling = Some(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
+    }
+    context
+}
 fn case() -> String {
     env::var("STUDIO_QA_CASE").unwrap_or_default()
 }
@@ -22,7 +36,21 @@ fn name(value: &str) -> bool {
 }
 pub fn folder() -> io::Result<PathBuf> {
     let run = env::var("STUDIO_QA_RUN").unwrap_or_default();
-    if !name(&run) || !matches!(case().as_str(), "create" | "reopen" | "linked") {
+    if !name(&run)
+        || !matches!(
+            case().as_str(),
+            "create"
+                | "reopen"
+                | "linked"
+                | "stage"
+                | "sheets"
+                | "restore"
+                | "services"
+                | "ratios"
+                | "chat"
+                | "faults"
+        )
+    {
         return Err(io::Error::other("검증 실행 이름을 확인하세요."));
     }
     let root = env::current_dir()?.join("_검수");
@@ -38,11 +66,12 @@ pub fn folder() -> io::Result<PathBuf> {
 pub fn prepare(backend: &Backend) -> Res<()> {
     let s = backend.lock()?;
     let profile = crate::workspace_sync::by_id(&s.db, None)?;
-    if case() == "reopen" {
+    if !matches!(case().as_str(), "create" | "linked") {
         let p = profile.ok_or("저장한 테스트 작업 공간이 없습니다.")?;
-        if !p
-            .works_root
-            .starts_with(folder().map_err(msg)?.canonicalize().map_err(msg)?)
+        let root = folder().map_err(msg)?.canonicalize().map_err(msg)?;
+        if [&p.works_root, &p.assets_root, &p.wiki_root]
+            .iter()
+            .any(|d| !d.canonicalize().is_ok_and(|v| v.starts_with(&root)))
         {
             return Err("격리된 테스트 작업 공간만 여세요.".into());
         }
@@ -67,6 +96,7 @@ pub fn pick(kind: &str) -> Option<PathBuf> {
 pub fn allowed(a: &Action) -> bool {
     use Action::*;
     match a {
+        Production { task, .. } => !external() && task.allowed_in_qa(),
         Key { .. } | Message { .. } | Executable { .. } | OpenAssetViewer => false,
         Inspect { check } => matches!(check.op, crate::inspection::Operation::Inspect),
         Link { setup } => external() && !setup.starter,
@@ -80,13 +110,14 @@ pub fn page(web: &Webview<tauri::Wry>, event: &PageLoadPayload<'_>) {
     }
     let handle = web.app_handle().clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(110));
+        std::thread::sleep(Duration::from_secs(160));
         eprintln!("검증 창 응답 제한 시간 초과");
         handle.exit(2);
     });
     let script = format!(
-        "window.__studioCase={};\n{}",
+        "window.__studioCase={};\n{}\n{}",
         json!(case()),
+        include_str!("../../tests/production-qa.js"),
         include_str!("../../tests/desktop-qa.js")
     );
     if let Err(e) = web.eval(script) {
@@ -96,6 +127,8 @@ pub fn page(web: &Webview<tauri::Wry>, event: &PageLoadPayload<'_>) {
 }
 
 extern "C" {
+    fn ys_quick_verify(mode: i32) -> i32;
+    fn ys_qa_background(handle: *mut std::ffi::c_void) -> bool;
     fn ys_snapshot(handle: *mut std::ffi::c_void, path: *const std::ffi::c_char);
 }
 #[tauri::command]
@@ -105,6 +138,30 @@ pub async fn verify(window: WebviewWindow, op: String, value: Value) -> Res<Valu
         return Err("검증 창이 아닙니다.".into());
     }
     match op.as_str() {
+        "quick" if case() == "chat" => {
+            if value == "open" {
+                crate::quick_chat::toggle(window.app_handle());
+                return Ok(Value::Null);
+            }
+            let mode = match value.as_str() {
+                Some("ready") => 0,
+                Some("insert") => 1,
+                Some("transfer") => 2,
+                Some("speech") => 3,
+                _ => return Err("지원하지 않는 검증 요청".into()),
+            };
+            let (send, receive) = std::sync::mpsc::channel();
+            window
+                .run_on_main_thread(move || {
+                    let result = unsafe { ys_quick_verify(mode) };
+                    let _ = send.send(result);
+                })
+                .map_err(msg)?;
+            return receive
+                .recv_timeout(Duration::from_secs(2))
+                .map(|r| json!(r))
+                .map_err(msg);
+        }
         "size" => {
             let w = value[0].as_u64().unwrap_or(1280).clamp(768, 1800);
             let h = value[1].as_u64().unwrap_or(800).clamp(600, 1100);
@@ -137,6 +194,23 @@ pub async fn verify(window: WebviewWindow, op: String, value: Value) -> Res<Valu
             fs::write(doc, "# 대본\n\n외부에서 수정한 문장입니다.\n").map_err(msg)?;
         }
         "finish" => {
+            let (send, receive) = std::sync::mpsc::channel();
+            let main = window.clone();
+            window
+                .run_on_main_thread(move || {
+                    let offscreen = main
+                        .ns_window()
+                        .is_ok_and(|raw| unsafe { ys_qa_background(raw) });
+                    let _ = send.send(offscreen);
+                })
+                .map_err(msg)?;
+            let background = receive.recv_timeout(Duration::from_secs(2)).map_err(msg)?;
+            let mut value = value;
+            value["background"] = json!(background);
+            if !background {
+                value["ok"] = json!(false);
+                value["failure"] = json!("검증 창의 화면 격리 확인 실패");
+            }
             let bytes = serde_json::to_vec_pretty(&value).map_err(msg)?;
             fs::write(root.join(format!("{}.json", case())), bytes).map_err(msg)?;
             let ok = value["ok"] == true;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import {
@@ -44,6 +44,8 @@ import Inspector from './Inspector'
 import Library from './Library'
 import Sidebar from './Sidebar'
 import './studio.css'
+import { ProductionContext, useProductionState, type Phase } from './production/session'
+import { ProductionMain, ProductionDock } from './production/Workspace'
 
 const steps = ['기획', '시트', '연출안', '캔버스', '검수', '타임라인']
 type Change = {
@@ -60,7 +62,8 @@ function Topbar({
   openChat,
   pick,
   budget,
-  home,
+  phase,
+  navigate,
   settings,
   rules,
   problem,
@@ -73,7 +76,8 @@ function Topbar({
   openChat: () => void
   pick: () => void
   budget: { value: Budget | null; open: () => void }
-  home: () => void
+  phase: Phase
+  navigate: (next: Phase) => void
   settings: () => void
   rules: () => void
   problem: boolean
@@ -96,10 +100,10 @@ function Topbar({
           <div className="step" key={name}>
             {!!i && <ChevronRight size={12} />}
             <button
-              aria-current={i ? undefined : 'step'}
-              disabled={!!i}
-              onClick={home}
-              title={i ? name + ' · 후속 단계에서 제공' : '작품 라이브러리 ⌘1'}
+              aria-current={i + 1 === phase ? 'step' : undefined}
+              disabled={i > 3}
+              onClick={() => navigate((i + 1) as Phase)}
+              title={i > 3 ? name + ' · 후속 단계에서 제공' : name + ' ⌘' + (i + 1)}
             >
               <span className="mono">0{i + 1}</span>
               <span>{name}</span>
@@ -120,7 +124,11 @@ function Topbar({
           <ShieldCheck />
           <i />
         </IconButton>
-        <IconButton label="기획 채팅 ⌘J" aria-pressed={chat} onClick={openChat}>
+        <IconButton
+          label={phase === 1 ? '기획 채팅 ⌘J' : '제작 채팅 ⌘J'}
+          aria-pressed={chat}
+          onClick={openChat}
+        >
           <MessageCircle />
         </IconButton>
         <IconButton label="설정 ⌘," onClick={settings}>
@@ -167,7 +175,6 @@ export default function Studio({
     [selectedId, select] = useState<string | null>(null)
   const active = state.projects.find((p) => p.id === activeId) ?? null
   const selected = active ?? state.projects.find((p) => p.id === selectedId) ?? state.projects[0] ?? null
-  const sizes = layout(width, left, right)
   const documentRef = useRef(doc),
     step = useRef(0),
     block = useRef(false),
@@ -177,6 +184,41 @@ export default function Studio({
   block.current = checking || saving || loading
   const notice = useCallback((text: string, bad = false) => setToast({ text, bad }), [])
   const fail = useCallback((e: unknown) => notice(errorText(e), true), [notice])
+  const production = useProductionState({
+    project: active,
+    send,
+    revision: state.revision,
+    notice,
+    fail,
+    showPanel: () => {
+      setRight(true)
+      setSheet(false)
+    },
+  })
+  const { phase, flags } = production
+  const editing = phase > 1
+  const sizes = layout(width, left, right)
+  if (editing && right && width >= 1088) {
+    sizes.dock = true
+    sizes.drawer = false
+  }
+  function navigate(next: Phase) {
+    if (loading || production.busy) return
+    if (next === 1 && phase === 1) {
+      home()
+      return
+    }
+    if (next > 1 && !active) {
+      if (!selected) {
+        notice('새 작품을 먼저 만들거나 작업 폴더를 연결하세요.')
+        return
+      }
+      guard(() => void read(selected.id, STATUS, next))
+      return
+    }
+    production.move(next)
+    if (next === 1 && innerWidth < 1440) setRight(false)
+  }
   useEffect(() => {
     if (!toast) return
     const timer = setTimeout(() => setToast(null), toast.bad ? 6800 : 3200)
@@ -185,7 +227,8 @@ export default function Studio({
   useEffect(() => {
     const resize = () => {
       const next = innerWidth
-      if (next >= 1440 !== measured.current >= 1440) setRight(next >= 1440)
+      if (next >= 1440 !== measured.current >= 1440)
+        setRight(next >= 1440 || (next >= 1088 && !!document.querySelector('.production')))
       if (next >= 1280) setSheet(false)
       measured.current = next
       setWidth(next)
@@ -228,18 +271,21 @@ export default function Studio({
     }
   }, [send, active, state, fail])
   function guard(run: () => void) {
-    if (block.current) {
+    if (block.current || flags.current.busy) {
       notice('진행 중인 작업을 먼저 마치세요.')
       return
     }
-    if (isDirty(documentRef.current)) {
+    if (isDirty(documentRef.current) || flags.current.dirty) {
       setDialog({
         kind: 'confirm',
         title: '저장하지 않은 변경이 있습니다',
         note: '이동하면 편집한 내용이 사라집니다. 변경을 남기려면 취소한 뒤 먼저 저장하세요.',
         destructive: true,
         action: '저장하지 않고 이동',
-        run,
+        run: () => {
+          if (flags.current.dirty) production.restore()
+          run()
+        },
       })
     } else run()
   }
@@ -261,12 +307,13 @@ export default function Studio({
     stage.current?.scrollTo({ top: 0 })
   }
   function view(next: Editing | null, at?: number) {
+    production.move(1)
     resetView()
     setDoc(next)
     documentRef.current = next
     setLine(at)
   }
-  async function read(project: string | null, rel: string, at?: number) {
+  async function read(project: string | null, rel: string, after: Phase = 1, at?: number) {
     const seq = ++step.current
     setLoading(true)
     try {
@@ -283,6 +330,7 @@ export default function Studio({
         select(project)
       }
       view({ file, body: file.text, project }, at)
+      if (after !== 1) production.move(after)
     } catch (e) {
       fail(e)
     } finally {
@@ -301,6 +349,7 @@ export default function Studio({
   }, [initial.profile.id])
   function open(p: Project, rel = STATUS) {
     if (doc?.project === p.id && doc.file.rel === rel) {
+      production.move(1)
       setDialog(null)
       setSheet(false)
       return
@@ -322,12 +371,13 @@ export default function Studio({
   }
   function wiki(rel: string, at?: number) {
     if (doc?.project === null && doc.file.rel === rel) {
+      production.move(1)
       setLine(at)
       setDialog(null)
       setSheet(false)
       return
     }
-    guard(() => void read(null, rel, at))
+    guard(() => void read(null, rel, 1, at))
   }
   function draft(project: string | null, rel: string, body: string) {
     guard(() => {
@@ -362,7 +412,7 @@ export default function Studio({
     if (width < 1280) {
       setSheet((v) => !v)
       setRight(false)
-    } else if (sizes.drawer) {
+    } else if (sizes.drawer || (editing && width < 1440 && right)) {
       setRight(false)
       setLeft(true)
     } else setLeft((v) => !v)
@@ -424,17 +474,17 @@ export default function Studio({
       }
     })
     const close = getCurrentWindow().onCloseRequested((e) => {
-      if (pendingSave.current) {
+      if (pendingSave.current || flags.current.busy) {
         e.preventDefault()
         notice('저장 중입니다.')
         return
       }
-      if (isDirty(documentRef.current)) {
+      if (isDirty(documentRef.current) || flags.current.dirty) {
         e.preventDefault()
         setDialog({
           kind: 'confirm',
           title: '저장하지 않고 닫을까요?',
-          note: '문서에 저장하지 않은 변경이 남아 있습니다.',
+          note: '현재 작품에 저장하지 않은 변경이 남아 있습니다.',
           action: '저장하지 않고 닫기',
           destructive: true,
           run: () => void getCurrentWindow().destroy().catch(fail),
@@ -527,9 +577,10 @@ export default function Studio({
     setDoc((d) => (d ? chosenUpdate(d, choice) : d))
     setReport(null)
   }
-  useEffect(() => {
+  // Keyboard commands must see the same dialog, document and phase as the just-committed view.
+  useLayoutEffect(() => {
     function keys(e: KeyboardEvent) {
-      if (e.isComposing || dialog || document.querySelector('dialog[open]')) return
+      if (e.isComposing || dialog || document.querySelector('dialog[open]') || e.defaultPrevented) return
       const key = e.key.toLowerCase()
       if (e.altKey && e.code === 'Space') {
         e.preventDefault()
@@ -545,11 +596,18 @@ export default function Studio({
       }
       if (!e.metaKey || e.ctrlKey || e.altKey) return
       const shortcuts: Record<string, () => void> = {
-        KeyS: () => void save(),
+        KeyS: () => void (editing ? production.save() : save()),
+        ...(editing &&
+        !(e.target instanceof HTMLElement && e.target.closest('textarea,input,select,[contenteditable]'))
+          ? { KeyZ: () => production.historyMove(e.shiftKey) }
+          : {}),
         KeyJ: () => setChat((v) => !v),
         KeyK: () => modal({ kind: 'palette' }),
         Comma: () => modal({ kind: 'settings', tab: '작업 공간' }),
-        Digit1: home,
+        Digit1: () => navigate(1),
+        Digit2: () => navigate(2),
+        Digit3: () => navigate(3),
+        Digit4: () => navigate(4),
         BracketLeft: toggleLeft,
         BracketRight: toggleRight,
       }
@@ -597,83 +655,93 @@ export default function Studio({
         mark: (p) => select(p.id),
       }}
     >
-      <div className="studio" data-workspace={state.profile.id}>
-        <a className="skip skip-link" href="#main">
-          본문으로 건너뛰기
-        </a>
-        <Topbar
-          name={active ? titleOf(active) : state.profile.name}
-          toggleLeft={toggleLeft}
-          toggleInfo={toggleRight}
-          info={right}
-          chat={chat}
-          openChat={() => setChat((v) => !v)}
-          pick={() => modal({ kind: 'profiles' })}
-          budget={{ value: budget, open: () => modal({ kind: 'budget' }) }}
-          home={home}
-          settings={() => modal({ kind: 'settings', tab: '작업 공간' })}
-          rules={() => changeTab('규칙')}
-          problem={!!state.error || !!report?.hard}
-        />
-        <div
-          className="zones"
-          style={{
-            gridTemplateColumns:
-              (sizes.rail ? 48 : 240) + 'px minmax(720px,1fr) ' + (sizes.dock ? 320 : 0) + 'px',
-          }}
-        >
-          <Sidebar rail={sizes.rail && !sheet} sheet={sheet} close={() => setSheet(false)} />
-          <section className="stage" id="main" aria-label="작업 영역" ref={stage} tabIndex={-1}>
-            {state.error && (
-              <div role="alert" className="workspace-error">
-                {state.error}
-                <button onClick={refresh}>다시 읽기</button>
-              </div>
-            )}
-            {loading ? (
-              <div className="empty">
-                <Busy>문서를 여는 중</Busy>
-              </div>
-            ) : doc ? (
-              <Editor line={line} />
-            ) : (
-              <Library />
-            )}
-          </section>
-          {(sheet || sizes.drawer) && (
-            <button
-              className="dismiss-sheet"
-              aria-label="패널 닫기"
-              onClick={() => {
-                setSheet(false)
-                setRight(false)
-              }}
-            />
-          )}
-          {right && <Inspector drawer={sizes.drawer} close={() => setRight(false)} />}
-        </div>
-        <Chat
-          key={activeId ?? 'home'}
-          visible={chat}
-          setVisible={setChat}
-          reference={ref}
-          clearReference={() => setRef(null)}
-          dictate={dictate}
-        />
-        {dialog && <Dialogs dialog={dialog} activate={activate} created={(p) => void read(p.id, STATUS)} />}
-        {toast && (
+      <ProductionContext.Provider value={production}>
+        <div className="studio" data-workspace={state.profile.id} data-phase={phase}>
+          <a className="skip skip-link" href="#main">
+            본문으로 건너뛰기
+          </a>
+          <Topbar
+            name={active ? titleOf(active) : state.profile.name}
+            toggleLeft={toggleLeft}
+            toggleInfo={toggleRight}
+            info={right}
+            chat={chat}
+            openChat={() => setChat((v) => !v)}
+            pick={() => modal({ kind: 'profiles' })}
+            budget={{ value: budget, open: () => modal({ kind: 'budget' }) }}
+            phase={phase}
+            navigate={navigate}
+            settings={() => modal({ kind: 'settings', tab: '작업 공간' })}
+            rules={() => changeTab('규칙')}
+            problem={!!state.error || (editing ? !!production.audit?.report.hard : !!report?.hard)}
+          />
           <div
-            className={'toast row' + (toast.bad ? ' toast-error' : '')}
-            role={toast.bad ? 'alert' : 'status'}
+            className="zones"
+            style={{
+              gridTemplateColumns:
+                (sizes.rail ? 48 : 240) + 'px minmax(720px,1fr) ' + (sizes.dock ? 320 : 0) + 'px',
+            }}
           >
-            {toast.bad ? <AlertCircle size={18} /> : <CheckCircle2 size={18} />}
-            <span>{toast.text}</span>
-            <IconButton label="알림 닫기" onClick={() => setToast(null)}>
-              <X size={15} />
-            </IconButton>
+            <Sidebar rail={sizes.rail && !sheet} sheet={sheet} close={() => setSheet(false)} />
+            <section className="stage" id="main" aria-label="작업 영역" ref={stage} tabIndex={-1}>
+              {state.error && (
+                <div role="alert" className="workspace-error">
+                  {state.error}
+                  <button onClick={refresh}>다시 읽기</button>
+                </div>
+              )}
+              {loading ? (
+                <div className="empty">
+                  <Busy>문서를 여는 중</Busy>
+                </div>
+              ) : editing ? (
+                <ProductionMain />
+              ) : doc ? (
+                <Editor line={line} />
+              ) : (
+                <Library />
+              )}
+            </section>
+            {(sheet || sizes.drawer) && (
+              <button
+                className="dismiss-sheet"
+                aria-label="패널 닫기"
+                onClick={() => {
+                  setSheet(false)
+                  setRight(false)
+                }}
+              />
+            )}
+            {right &&
+              (editing ? (
+                <ProductionDock drawer={sizes.drawer} close={() => setRight(false)} />
+              ) : (
+                <Inspector drawer={sizes.drawer} close={() => setRight(false)} />
+              ))}
           </div>
-        )}
-      </div>
+          <Chat
+            key={activeId ?? 'home'}
+            visible={chat}
+            setVisible={setChat}
+            reference={ref}
+            clearReference={() => setRef(null)}
+            dictate={dictate}
+          />
+          {dialog && <Dialogs dialog={dialog} activate={activate} created={(p) => void read(p.id, STATUS)} />}
+          {toast && (
+            <div
+              className={'toast row' + (toast.bad ? ' toast-error' : '')}
+              role={toast.bad ? 'alert' : 'status'}
+            >
+              {toast.bad ? <AlertCircle size={18} /> : <CheckCircle2 size={18} />}
+              <span>{toast.text}</span>
+              <IconButton label="알림 닫기" onClick={() => setToast(null)}>
+                <X size={15} />
+              </IconButton>
+            </div>
+          )}
+        </div>
+      </ProductionContext.Provider>
     </Workbench.Provider>
   )
 }

@@ -565,6 +565,9 @@ pub struct Project {
     pub summary: String,
     pub updated_at: i64,
     pub covers: Vec<Cover>,
+    pub final_video: Option<String>,
+    pub final_count: usize,
+    pub final_mtime: i64,
     pub card_count: usize,
     pub asset_count: usize,
     pub slots: [usize; 6],
@@ -654,6 +657,15 @@ pub fn scan_projects(db: &Connection, p: &WorkspaceProfile) -> Res<Vec<Project>>
             }
         }
         local.sort();
+        // The final belongs to this episode. A previs in 03 is not a final.
+        let mut finals = local.iter().filter(|(_, _, path)| {
+            path.split('/').next() == Some(SLOTS[5])
+                && crate::asset_watcher::kind(path) == Some("video")
+        });
+        let last_final = finals.next();
+        let final_count = usize::from(last_final.is_some()) + finals.count();
+        let final_video = last_final.map(|(_, _, path)| path.clone());
+        let final_mtime = last_final.map_or(0, |(_, stamp, _)| stamp.0);
         docs[1..].sort();
         let linked = assets.get(&key(&title));
         let mut covers = linked
@@ -703,6 +715,9 @@ pub fn scan_projects(db: &Connection, p: &WorkspaceProfile) -> Res<Vec<Project>>
             summary,
             updated_at: updated,
             covers,
+            final_video,
+            final_count,
+            final_mtime,
             card_count: docs.len() - 1,
             asset_count: linked.map_or(0, |a| a.total),
             slots,

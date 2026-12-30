@@ -21,6 +21,10 @@ pub struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Production {
+        project: String,
+        task: Box<crate::production::Task>,
+    },
     Boot,
     Snapshot,
     OpenAssetViewer,
@@ -152,6 +156,7 @@ impl Backend {
         }
         let profile = request.profile.as_deref();
         match request.action {
+            Production { project, task } => self.production(app, owner, profile, &project, *task),
             Stop => {
                 self.turns.stop(owner);
                 Ok(Value::Null)

@@ -217,3 +217,28 @@
 .mention-list button:hover {
   background: var(--raised);
 }
+.chat-commands {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px 8px;
+}
+.chat-commands button {
+  font-size: 12px;
+  color: var(--soft);
+  padding: 4px 9px;
+  border: 1px solid var(--stroke);
+  border-radius: 6px;
+}
+.chat-commands button:hover {
+  background: var(--input);
+  color: var(--ink);
+}
+.local-result b {
+  color: var(--action);
+  font-size: 12px;
+}
+.local-result p {
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}

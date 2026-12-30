@@ -258,7 +258,7 @@ fn vision_result(events: &str) -> Res<String> {
     }
     output.ok_or_else(|| BAD.into())
 }
-fn terminate(child: &mut Child) {
+pub(crate) fn terminate(child: &mut Child) {
     if matches!(child.try_wait(), Ok(None)) {
         // Only our unreaped child is eligible. Never target a process group.
         unsafe {

@@ -1,0 +1,261 @@
+//! Project-scoped operations for sheets, staging and prompt versions.
+mod connectors;
+mod draft;
+mod model;
+pub mod previs;
+mod versions;
+use crate::{
+    asset_watcher,
+    inspection::{Check, Operation},
+    knowledge::{self, resolve, DENIED},
+    rule_gate::{self as gate, Exception},
+    storage::{self, msg, now, uid},
+    studio::{Backend, Workspace, CHANGED},
+    workspace_sync::{self as ws, WorkspaceProfile},
+    Res,
+};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+use tauri::AppHandle;
+
+const DOC: &str = "production";
+const INVALID: &str = "씬과 연출 데이터 형식을 확인하세요.";
+const STALE: &str = "시트 원본이 변경되었거나 없습니다. 다시 연결하고 승인하세요.";
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Task {
+    Load,
+    Save {
+        rev: i64,
+        body: Value,
+        board: Value,
+    },
+    Reference {
+        rel: String,
+    },
+    Check {
+        rev: i64,
+        action: Operation,
+        #[serde(default)]
+        exceptions: Vec<Exception>,
+    },
+    Publish {
+        rev: i64,
+        #[serde(default)]
+        exceptions: Vec<Exception>,
+        summary: String,
+    },
+    ImportModel,
+    Model {
+        hash: String,
+    },
+    Begin {
+        rev: i64,
+    },
+    Frame {
+        job: String,
+        index: u32,
+        color: String,
+        depth: Option<String>,
+    },
+    Finish {
+        job: String,
+    },
+    Cancel {
+        job: String,
+    },
+    Reveal {
+        file: String,
+    },
+    Still {
+        file: String,
+        #[serde(default)]
+        frame: u32,
+    },
+    Connect {
+        request: connectors::Request,
+    },
+}
+#[cfg(feature = "app-qa")]
+impl Task {
+    pub fn allowed_in_qa(&self) -> bool {
+        match self {
+            Task::Check { action, .. } => matches!(action, Operation::Inspect),
+            Task::Connect { request } => request.allowed_in_qa(),
+            Task::Reveal { .. } => false,
+            _ => true,
+        }
+    }
+}
+
+fn active(w: &Workspace, project: &str) -> Res<()> {
+    if w.profile.prefs.project.as_deref() != Some(project) {
+        return Err(CHANGED.into());
+    }
+    w.project(project).map(|_| ())
+}
+fn items(v: &Value) -> Res<&[Value]> {
+    v.as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| INVALID.into())
+}
+fn string(v: &Value) -> Res<&str> {
+    v.as_str().ok_or_else(|| INVALID.into())
+}
+fn digest(v: &str) -> bool {
+    v.len() == 64
+        && v.bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+fn file_hash(path: &Path) -> Res<String> {
+    use sha2::{Digest, Sha256};
+    let mut f = knowledge::file(path)?;
+    let before = f.metadata().map_err(msg)?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0; 128 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(msg)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n])
+    }
+    let after = f.metadata().map_err(msg)?;
+    if before.len() != after.len()
+        || before.modified().map_err(msg)? != after.modified().map_err(msg)?
+    {
+        return Err(STALE.into());
+    }
+    Ok(ws::hex(&hash.finalize()))
+}
+fn read_blob(p: &Path, max: u64) -> Res<Vec<u8>> {
+    let f = knowledge::file(p)?;
+    if f.metadata().map_err(msg)?.len() > max {
+        return Err("파일 크기 한도를 넘었습니다.".into());
+    }
+    let mut data = Vec::new();
+    f.take(max + 1).read_to_end(&mut data).map_err(msg)?;
+    if data.is_empty() || data.len() as u64 > max {
+        return Err("비어 있거나 너무 큰 파일입니다.".into());
+    }
+    Ok(data)
+}
+fn folder(root: &Path, rel: &str) -> Res<PathBuf> {
+    let dir = resolve(root, rel)?;
+    if !dir.exists() {
+        fs::create_dir(&dir).map_err(msg)?;
+    }
+    knowledge::root_dir(&dir)
+}
+fn write_new(path: &Path, bytes: &[u8]) -> Res<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or(DENIED)?).map_err(msg)?;
+    tmp.write_all(bytes).map_err(msg)?;
+    tmp.as_file().sync_all().map_err(msg)?;
+    tmp.persist_noclobber(path)
+        .map_err(|_| "이름이 겹치거나 저장할 수 없는 파일입니다.")?;
+    Ok(())
+}
+fn asset_folder(p: &WorkspaceProfile, work: &ws::Project, category: &str) -> Res<PathBuf> {
+    let mut dir = p.assets_root.clone();
+    for name in [&work.genre, &work.title, category] {
+        if !knowledge::valid_part(name) {
+            return Err(DENIED.into());
+        }
+        dir = folder(&dir, name)?;
+    }
+    Ok(dir)
+}
+
+impl Backend {
+    fn production_scope<T>(
+        &self,
+        profile: Option<&str>,
+        project: &str,
+        f: impl FnOnce(&mut Connection, &mut Workspace) -> Res<T>,
+    ) -> Res<T> {
+        let mut s = self.lock()?;
+        let (db, w) = s.active(profile)?;
+        active(w, project)?;
+        f(db, w)
+    }
+    pub fn production(
+        &self,
+        app: &AppHandle,
+        owner: &str,
+        profile: Option<&str>,
+        project: &str,
+        task: Task,
+    ) -> Res<Value> {
+        use Task::*;
+        let profile = profile.ok_or(CHANGED)?;
+        let scope = |profile: &str| {
+            self.production_scope(Some(profile), project, |_, w| {
+                Ok((w.profile.clone(), w.project(project)?.clone()))
+            })
+        };
+        match task {
+            Check {
+                rev,
+                action,
+                exceptions,
+            } => {
+                let (check, ctx) = self.production_scope(Some(profile), project, |db, w| {
+                    let scene = draft::Scene::open(db, w, project, rev)?;
+                    let check = scene.check(w, project, action, exceptions)?;
+                    let ctx = w.query(db, Some(project), check.context())?;
+                    Ok((check, ctx))
+                })?;
+                let report = self.inspect(owner, Some(profile), check)?;
+                Ok(json!({"report":report,"context":ctx}))
+            }
+            ImportModel => {
+                let (p, work) = scope(profile)?;
+                let Some(path) = model::choose() else {
+                    return Ok(Value::Null);
+                };
+                let data = model::import(&path)?;
+                self.production_scope(Some(profile), project, |_, _| model::store(&p, &work, data))
+            }
+            Model { hash } => {
+                let (p, work) = scope(profile)?;
+                model::load(&p, &work, &hash)
+            }
+            Frame {
+                job,
+                index,
+                color,
+                depth,
+            } => self.frame(profile, project, &job, index, color, depth),
+            Cancel { job } => self.cancel_render(profile, project, &job),
+            Finish { job } => self.finish_render(app, profile, project, &job),
+            Connect { request } => {
+                let _guard = self
+                    .producer
+                    .try_lock()
+                    .map_err(|_| "이미 연결 작업을 처리 중입니다.")?;
+                scope(profile)?;
+                self.connect(profile, project, request)
+            }
+            task => self.production_scope(Some(profile), project, |db, w| match task {
+                Load => draft::load(db, project),
+                Save { rev, body, board } => draft::save(db, w, project, rev, &body, &board),
+                Reference { rel } => draft::reference(db, &w.profile, &rel),
+                Publish {
+                    rev,
+                    exceptions,
+                    summary,
+                } => versions::publish(db, w, project, rev, exceptions, &summary),
+                Begin { rev } => self.begin_render(db, w, project, rev),
+                Still { file, frame } => previs::artifact(db, w, project, &file, Some(frame)),
+                Reveal { file } => previs::artifact(db, w, project, &file, None),
+                _ => Err(DENIED.into()),
+            }),
+        }
+    }
+}

@@ -181,12 +181,25 @@ fn lookup(db: &Connection, project: &Key, owner: &Key, id: &Key) -> Res<Option<R
     }
 }
 
-pub(crate) fn reserve(
+#[cfg(test)]
+fn reserve(
     db: &mut Connection,
     project: &str,
     owner: &str,
     request: &str,
     maximum: &str,
+) -> Res<()> {
+    reserve_with(db, project, owner, request, maximum, |_| Ok(()))
+}
+
+// The receipt and the hold must survive a restart together.
+pub(crate) fn reserve_with(
+    db: &mut Connection,
+    project: &str,
+    owner: &str,
+    request: &str,
+    maximum: &str,
+    record: impl FnOnce(&Connection) -> Res<()>,
 ) -> Res<()> {
     let owner = key("owner", owner)?;
     let request = key("request", request)?;
@@ -209,8 +222,53 @@ pub(crate) fn reserve(
             params![request, project, owner, maximum],
         )
         .map_err(storage_error)?;
-        Ok(())
+        record(db)
     })
+}
+
+pub(crate) fn dispatch_ready(
+    db: &Connection,
+    project: &str,
+    owner: &str,
+    request: &str,
+    maximum: &str,
+) -> Res<()> {
+    let project = key("project", project)?;
+    let owner = key("owner", owner)?;
+    let request = key("request", request)?;
+    let entry = lookup(db, &project, &owner, &request)?.ok_or(CONFLICT)?;
+    if entry.request != request
+        || entry.server.is_some()
+        || entry.actual.is_some()
+        || entry.maximum != units(maximum)?
+    {
+        return Err(CONFLICT.into());
+    }
+    if entry.maximum > 0 {
+        let budget = Budget::read(db, &project)?;
+        let cap = budget
+            .limit
+            .ok_or("설정에서 작품 크레딧 한도를 정하세요.")?;
+        if budget.used()? > cap {
+            return Err(LIMIT.into());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn unresolved(db: &Connection, project: &str, owner: &str, request: &str) -> Res<bool> {
+    let request = key("request", request)?;
+    let entry = lookup(
+        db,
+        &key("project", project)?,
+        &key("owner", owner)?,
+        &request,
+    )?
+    .ok_or(CONFLICT)?;
+    if entry.request != request {
+        return Err(CONFLICT.into());
+    }
+    Ok(entry.actual.is_none())
 }
 
 pub(crate) fn accepted(
@@ -280,6 +338,31 @@ mod tests {
     use super::*;
     use std::{path::PathBuf, sync::Barrier, thread, time::Duration};
 
+    #[test]
+    fn atomic_receipt_failure_does_not_consume_or_orphan_a_hold() {
+        let mut db = memory();
+        set_limit(&mut db, "p", Some("4")).unwrap();
+        assert!(reserve_with(&mut db, "p", "a", "quote", "3", |_| Err("failed".into())).is_err());
+        assert_eq!(view(&mut db, "p").unwrap()["pending"], 0);
+        reserve_with(&mut db, "p", "a", "quote", "3", |tx| {
+            dispatch_ready(tx, "p", "a", "quote", "3")
+        })
+        .unwrap();
+        assert!(unresolved(&db, "p", "a", "quote").unwrap());
+        assert!(dispatch_ready(&db, "p", "b", "quote", "3").is_err());
+        assert!(dispatch_ready(&db, "p", "a", "quote", "2").is_err());
+        set_limit(&mut db, "p", Some("2")).unwrap();
+        assert!(dispatch_ready(&db, "p", "a", "quote", "3").is_err());
+        set_limit(&mut db, "p", None).unwrap();
+        assert!(dispatch_ready(&db, "p", "a", "quote", "3").is_err());
+        set_limit(&mut db, "p", Some("3")).unwrap();
+        accepted(&mut db, "p", "a", "quote", "server").unwrap();
+        assert!(dispatch_ready(&db, "p", "a", "quote", "3").is_err());
+        assert!(unresolved(&db, "p", "a", "quote").unwrap());
+        settle(&mut db, "p", "a", "quote", "2").unwrap();
+        assert!(!unresolved(&db, "p", "a", "quote").unwrap());
+        assert!(dispatch_ready(&db, "p", "a", "quote", "3").is_err());
+    }
     fn memory() -> Connection {
         Connection::open_in_memory().unwrap()
     }

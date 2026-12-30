@@ -31,6 +31,31 @@ pub struct Check {
     pub focus: Vec<String>,
     pub op: Operation,
 }
+impl Check {
+    fn signature(&self, revision: u64) -> String {
+        ws::sha(
+            json!([
+                self.project,
+                self.document,
+                self.input,
+                self.exceptions,
+                self.focus,
+                revision
+            ])
+            .to_string()
+            .as_bytes(),
+        )
+    }
+    pub fn context(&self) -> Query {
+        Query {
+            text: self.input.text.chars().take(512).collect(),
+            genre: self.input.genre.clone(),
+            model: self.input.model.clone(),
+            focus: self.focus.clone(),
+            ..Default::default()
+        }
+    }
+}
 pub struct Checked {
     project: String,
     document: Option<String>,
@@ -48,6 +73,16 @@ impl Workspace {
         read: &[String],
         exceptions: &[Exception],
     ) -> Res<Report> {
+        self.evaluate_with(db, input, read, exceptions, Facts::default())
+    }
+    fn evaluate_with(
+        &self,
+        db: &Connection,
+        input: &Input,
+        read: &[String],
+        exceptions: &[Exception],
+        authorization: Facts<'_>,
+    ) -> Res<Report> {
         if self.error.is_some() {
             return Err("폴더와 규칙 팩을 먼저 확인하세요.".into());
         }
@@ -63,9 +98,65 @@ impl Workspace {
             assets_root: Some(&self.profile.assets_root),
             disabled: &self.profile.prefs.disabled_rules,
             exceptions,
-            ..Default::default()
+            approved: authorization.approved,
+            reserved: authorization.reserved,
         };
         Ok(gate::evaluate(&self.packs, input, &facts))
+    }
+    pub fn receipt(&self, db: &Connection, check: &Check) -> Res<Value> {
+        let last = self
+            .checked
+            .as_ref()
+            .filter(|c| c.signature == check.signature(self.revision))
+            .ok_or("변경된 연출과 참조를 다시 검사하세요.")?;
+        let context = self.query(db, Some(&check.project), check.context())?;
+        let now = self.evaluate(db, &check.input, &context.read, &check.exceptions)?;
+        if let Some(i) = now
+            .issues
+            .iter()
+            .chain(last.report.issues.iter())
+            .find(|i| i.severity == "hard")
+        {
+            return Err(format!("{} · {}", i.title, i.message));
+        }
+        if !last.report.rubrics.is_empty() {
+            return Err("먼저 AI 판정을 완료하세요.".into());
+        }
+        Ok(
+            json!({"report":last.report,"signature":last.signature,"read":context.read,"exceptions":last.exceptions,"bounds":context.bounds}),
+        )
+    }
+    // Proposals and previews never acquire submit rights. Re-evaluate the
+    // inspected input under the actual dispatch flags immediately before sending.
+    pub(crate) fn submission(
+        &self,
+        db: &Connection,
+        mut check: Check,
+        approved: bool,
+        hold: Option<(&str, &str, &str)>,
+    ) -> Res<()> {
+        if !approved {
+            return Err("실행 전 이번 한 건을 직접 확인하세요.".into());
+        }
+        self.receipt(db, &check)?;
+        if let Some((owner, request, maximum)) = hold {
+            crate::credit_budget::dispatch_ready(db, &check.project, owner, request, maximum)?;
+        } else if check.input.adapter != "local_comfyui" {
+            return Err("제출 전 크레딧 예약을 확인하세요.".into());
+        }
+        let ctx = self.query(db, Some(&check.project), check.context())?;
+        check.input.submit = true;
+        check.input.paid = hold.is_some();
+        let auth = Facts {
+            approved,
+            reserved: hold.is_some(),
+            ..Default::default()
+        };
+        let report = self.evaluate_with(db, &check.input, &ctx.read, &check.exceptions, auth)?;
+        if let Some(i) = report.issues.iter().find(|i| i.severity == "hard") {
+            return Err(format!("{} · {}", i.title, i.message));
+        }
+        Ok(())
     }
     fn script_input(&self, id: &str, text: &str) -> Res<Input> {
         Ok(Input {
@@ -131,7 +222,7 @@ impl Workspace {
         }
         let value = json!(report);
         // A receipt belongs to this exact document content and expires on any change.
-        self.checked = if check.input.step == 1 {
+        self.checked = if matches!(check.input.step, 1 | 2 | 4) {
             Some(Checked {
                 project: check.project.clone(),
                 document: check.document.clone(),
@@ -139,8 +230,9 @@ impl Workspace {
                 text_hash: hash,
                 report,
                 exceptions: check.exceptions.clone(),
-                script: json!(check.input)
-                    == json!(self.script_input(&check.project, &check.input.text)?),
+                script: check.input.step == 1
+                    && json!(check.input)
+                        == json!(self.script_input(&check.project, &check.input.text)?),
             })
         } else {
             None
@@ -169,13 +261,7 @@ impl Backend {
                     || !check.input.model.is_empty()
                     || !matches!(check.op, Operation::Inspect))
             {
-                let query = Query {
-                    text: check.input.text.chars().take(512).collect(),
-                    genre: check.input.genre.clone(),
-                    model: check.input.model.clone(),
-                    focus: check.focus.clone(),
-                    ..Default::default()
-                };
+                let query = check.context();
                 let ctx = w.query(db, Some(&check.project), query)?;
                 r = w.evaluate(db, &check.input, &ctx.read, &check.exceptions)?;
                 context = format!(
@@ -183,18 +269,7 @@ impl Backend {
                     ctx.l0, ctx.l1, ctx.l2
                 );
             }
-            let signature = ws::sha(
-                json!([
-                    check.project,
-                    check.document,
-                    check.input,
-                    check.exceptions,
-                    check.focus,
-                    w.revision
-                ])
-                .to_string()
-                .as_bytes(),
-            );
+            let signature = check.signature(w.revision);
             let prompt = match check.op {
                 Operation::Inspect => return w.record(db, &check, signature, r),
                 Operation::Judge => r.rubric_request(&check.input)?,

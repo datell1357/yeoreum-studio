@@ -22,8 +22,8 @@ const labels: Record<string, string> = {
   upscale: '이미지 확대',
   interpolation: 'EL fix 프레임 보간',
   comfy: 'ComfyUI',
-  ffmpeg: 'FFmpeg',
-  ffprobe: 'FFprobe',
+  ffmpeg: '외부 FFmpeg',
+  ffprobe: '외부 FFprobe',
   newtake: 'Newtake MCP',
   dreamina: 'Dreamina Canvas CLI',
 }
@@ -274,7 +274,15 @@ function Addons() {
           다시 확인
         </button>
       </div>
-      <p className="muted note">설치 위치와 실행 버전을 확인합니다. 서버와 계정 인증은 별개입니다.</p>
+      <p className="muted note">계정 로그인과 실제 연결은 캔버스의 제작 도구에서 확인할 수 있습니다.</p>
+      <details className="muted note">
+        <summary>프리비즈 내장 도구 · FFmpeg와 FFprobe 9.0.3</summary>
+        <p>촬영 영상 출력에는 앱에 포함된 도구를 사용합니다. 외부 도구를 따로 설치할 필요가 없습니다.</p>
+        <p>
+          FFmpeg 개발진 · LGPL 2.1 이상. 라이선스와 원본 소스 안내는 앱 패키지 안의
+          Contents/Resources/media/NOTICE.md에 있습니다.
+        </p>
+      </details>
       {busy && <Busy>설치 상태 확인 중</Busy>}
       {error && (
         <p role="alert" className="error note">
