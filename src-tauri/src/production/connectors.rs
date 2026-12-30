@@ -5,6 +5,38 @@ use std::time::{Duration, Instant};
 mod comfy;
 mod dreamina;
 mod newtake;
+pub(super) fn account(p: &WorkspaceProfile) -> Option<String> {
+    #[cfg(feature = "app-qa")]
+    if !crate::qa::local_orders() {
+        return None;
+    }
+    dreamina::account(p)
+}
+
+// The only place where authority for a subsequent, explicitly selected
+// correction lives. Removing this item or dropping the session cancels it.
+pub(super) struct Order {
+    submit: String,
+    rev: i64,
+    version: String,
+    remote: String,
+    alternate: Option<String>,
+}
+impl Order {
+    pub(super) fn matches(&self, submit: &str) -> bool {
+        self.submit == submit
+    }
+    fn correction(self, proof: &Value) -> Res<Option<String>> {
+        if proof["version"] != self.version {
+            return Err(CHANGED.into());
+        }
+        match proof["scan"]["all_flat"].as_bool() {
+            Some(true) => Ok(self.alternate),
+            Some(false) => Ok(None),
+            None => Err(CHANGED.into()),
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -26,6 +58,7 @@ pub enum Request {
         rev: i64,
         version: String,
         checkpoint: String,
+        epoch: Option<String>,
         role: String,
         approved: bool,
         #[serde(default)]
@@ -39,6 +72,24 @@ pub enum Request {
         version: String,
         remote: String,
         node: String,
+    },
+    Produce {
+        epoch: String,
+        rev: i64,
+        version: String,
+        remote: String,
+        node: String,
+        #[serde(default)]
+        exceptions: Vec<Exception>,
+        alternate: Option<String>,
+    },
+    Follow {
+        epoch: String,
+        submit: String,
+    },
+    Collect {
+        submit: String,
+        approved: bool,
     },
     Run {
         rev: i64,
@@ -58,6 +109,15 @@ pub enum Request {
 #[cfg(feature = "app-qa")]
 impl Request {
     pub fn allowed_in_qa(&self) -> bool {
+        if crate::qa::local_orders() {
+            return matches!(
+                self,
+                Self::Produce { .. }
+                    | Self::Collect { .. }
+                    | Self::Follow { .. }
+                    | Self::StatusOf { .. }
+            );
+        }
         matches!(
             self,
             Self::Status { .. } | Self::LocalTest { .. } | Self::Retouch { .. }
@@ -72,7 +132,7 @@ fn require_approval(approved: bool) -> Res<()> {
         Err("실행 전 이번 한 건을 직접 확인하세요.".into())
     }
 }
-fn target_version(
+pub(super) fn target_version(
     db: &Connection,
     w: &Workspace,
     project: &str,
@@ -84,14 +144,20 @@ fn target_version(
     let s = &scene.shot;
     let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM prompt_versions WHERE scene_id=? AND id=? AND target_model=? AND target_platform=? AND raw_text=? AND ref_snapshot_json=? AND blocks_json=? AND json_extract(preflight_report_json,'$.stage')=?)",
         params![scene.id,version,string(&s["model"])?,platform,draft::raw(s)?,s["refs"].to_string(),s["fields"].to_string(),scene.stamp],|r|r.get(0)).map_err(msg)?;
-    if !exists || s["platform"] != platform {
+    let report = takes::report(db, project, version)?;
+    if !exists
+        || s["platform"] != platform
+        || report["branch"] != s["branch"]
+        || report["web"].as_bool().unwrap_or_default() != draft::is_web(s)
+    {
         return Err("현재 촬영값과 원문을 검사한 뒤 같은 대상으로 새 버전을 발행하세요.".into());
     }
+    versions::snapshot(db, w, project, version)?;
     draft::approved(db, &w.profile, s)?;
     model::verify(&w.profile, w.project(project)?, s)?;
     Ok(scene)
 }
-fn local_category(role: &str) -> Res<&'static str> {
+pub(super) fn local_category(role: &str) -> Res<&'static str> {
     match role {
         "character" => Ok("캐릭터"),
         "costume" => Ok("의상"),
@@ -102,7 +168,34 @@ fn local_category(role: &str) -> Res<&'static str> {
     }
 }
 impl Backend {
-    pub(super) fn connect(&self, profile: &str, project: &str, request: Request) -> Res<Value> {
+    // A retry cannot extend an exception to another submission. Rebuild the
+    // exact check under the current revision, including current wiki and rules.
+    fn recheck(
+        &self,
+        profile: &str,
+        project: &str,
+        rev: i64,
+        version: &str,
+        platform: &str,
+    ) -> Res<()> {
+        let check = self.production_scope(Some(profile), project, |db, w| {
+            target_version(db, w, project, rev, version, platform)?.check(
+                w,
+                project,
+                Operation::Inspect,
+                vec![],
+            )
+        })?;
+        self.inspect("production", Some(profile), check)?;
+        Ok(())
+    }
+    pub(super) fn connect(
+        &self,
+        app: &AppHandle,
+        profile: &str,
+        project: &str,
+        request: Request,
+    ) -> Res<Value> {
         let p = self.production_scope(Some(profile), project, |_, w| Ok(w.profile.clone()))?;
         use Request::*;
         match request {
@@ -188,30 +281,74 @@ impl Backend {
                 rev,
                 version,
                 checkpoint,
+                epoch,
                 role,
                 approved,
                 exceptions,
             } => {
-                require_approval(approved)?;
                 let category = local_category(&role)?;
-                let scene = self.production_scope(Some(profile), project, |db, w| {
-                    let scene = target_version(db, w, project, rev, &version, "local")?;
-                    let check = scene.check(w, project, Operation::Inspect, exceptions)?;
-                    w.submission(db, check, approved, None)?;
-                    Ok(scene)
-                })?;
-                let received = comfy::generate(&scene.shot, &checkpoint)?;
-                self.production_scope(Some(profile), project, |db, w| {
-                    comfy::receive(
-                        db,
-                        w,
-                        project,
-                        &scene.id,
-                        Some(&version),
-                        category,
-                        received,
-                    )
-                })
+                let automatic = epoch.as_deref();
+                // A flat output can be a failed decode/model result. Preserve every
+                // attempt and change the sampling seed on an authorized retry.
+                for attempt in 0..=2 {
+                    if attempt > 0 {
+                        if !exceptions.is_empty() {
+                            return Err("예외가 있으면 새 작업마다 직접 확인하세요.".into());
+                        }
+                        self.recheck(profile, project, rev, &version, "local")?;
+                    }
+                    let scene = self.production_scope(Some(profile), project, |db, w| {
+                        let scene = target_version(db, w, project, rev, &version, "local")?;
+                        if matches!(
+                            scene.shot["branch"]["kind"].as_str(),
+                            Some("incremental_edit" | "upscale_promote")
+                        ) {
+                            return Err(
+                                "결과 연결은 참조 입력을 지원하는 웹 경로를 선택하세요.".into()
+                            );
+                        }
+                        let check =
+                            scene.check(w, project, Operation::Inspect, exceptions.clone())?;
+                        if let Some(key) = automatic {
+                            if attempt == 0 {
+                                w.policy.begin(db, project, key, &version)?
+                            } else {
+                                w.policy.resume(db, project, key, &version)?
+                            }
+                        } else {
+                            require_approval(approved)?
+                        }
+                        w.submission(db, check, true, None)?;
+                        Ok(scene)
+                    })?;
+                    let received = comfy::generate(&scene.shot, &checkpoint)?;
+                    let mut result = self.production_scope(Some(profile), project, |db, w| {
+                        comfy::receive(
+                            db,
+                            w,
+                            project,
+                            &scene.id,
+                            Some(&version),
+                            category,
+                            received,
+                        )
+                    })?;
+                    let Some(key) = automatic else {
+                        return Ok(result);
+                    };
+                    let id = string(&result["id"])?;
+                    let proof = self.extract_review(app, profile, project, id, false)?;
+                    let retry = self.production_scope(Some(profile), project, |db, w| {
+                        w.policy
+                            .retry_flat(db, project, key, &version, &proof, attempt)
+                    })?;
+                    if !retry || !exceptions.is_empty() {
+                        result["attempts"] = json!(attempt + 1);
+                        result["scan"] = proof["scan"].clone();
+                        return Ok(result);
+                    }
+                }
+                Err(CHANGED.into())
             }
             Quote {
                 rev,
@@ -227,8 +364,198 @@ impl Backend {
                     json!({"quote":q.hash,"ceiling":q.credits,"unit":"크레딧","item":node,"count":1,"video":q.video,"model":scene.shot["model"]}),
                 )
             }
-            Run { .. } => dreamina::run(self, &p, project, request),
+            Produce {
+                epoch,
+                rev,
+                version,
+                remote,
+                node,
+                exceptions,
+                alternate,
+            } => {
+                let result = self.order(
+                    &p,
+                    project,
+                    Produce {
+                        epoch: epoch.clone(),
+                        rev,
+                        version,
+                        remote,
+                        node,
+                        exceptions,
+                        alternate,
+                    },
+                    false,
+                );
+                self.finish_step(profile, project, &epoch, result)
+            }
+            Follow { epoch, submit } => {
+                let result = self.follow(app, &p, project, &epoch, &submit);
+                self.finish_step(profile, project, &epoch, result)
+            }
+            Run { .. } => dreamina::run(self, &p, project, request, None),
             StatusOf { submit } => dreamina::recover(self, &p, project, &submit),
+            Collect { submit, approved } => {
+                require_approval(approved)?;
+                let result = dreamina::recover(self, &p, project, &submit)?;
+                dreamina::collect(self, app, &p, project, &result, None)
+            }
         }
+    }
+    fn finish_step(
+        &self,
+        profile: &str,
+        project: &str,
+        epoch: &str,
+        result: Res<Value>,
+    ) -> Res<Value> {
+        if result.is_err() {
+            self.production_scope(Some(profile), project, |_, w| {
+                w.policy.halt(
+                    epoch,
+                    "다음 제출을 중단했습니다. 결과와 정산 내역을 확인하세요.",
+                );
+                Ok(())
+            })?;
+        }
+        result
+    }
+    fn order(
+        &self,
+        p: &WorkspaceProfile,
+        project: &str,
+        request: Request,
+        continuation: bool,
+    ) -> Res<Value> {
+        let Request::Produce {
+            epoch,
+            rev,
+            version,
+            remote,
+            node,
+            exceptions,
+            alternate,
+        } = request
+        else {
+            return Err(INVALID.into());
+        };
+        if let Some(next) = &alternate {
+            if continuation || next == &node || !exceptions.is_empty() {
+                return Err("예외 없는 별도 수정 노드를 선택하세요.".into());
+            }
+            dreamina::valid(&remote, next)?;
+        }
+        let profile = Some(p.id.as_str());
+        let fingerprint = account(p);
+        let scene = self.production_scope(profile, project, |db, w| {
+            w.policy.check(&epoch, project)?;
+            w.policy.account(fingerprint.as_deref())?;
+            let scene = target_version(db, w, project, rev, &version, "dreamina")?;
+            w.receipt(
+                db,
+                &scene.check(w, project, Operation::Inspect, exceptions.clone())?,
+            )?;
+            if continuation {
+                w.policy.resume(db, project, &epoch, &version)?
+            } else {
+                w.policy.begin(db, project, &epoch, &version)?
+            }
+            Ok(scene)
+        })?;
+        let q = dreamina::quote(p, &scene, &version, &remote, &node)?;
+        if q.video && (alternate.is_some() || continuation) {
+            return Err("단색 결과의 자동 수정은 이미지 노드에서만 가능합니다.".into());
+        }
+        let run = Request::Run {
+            rev,
+            version: version.clone(),
+            remote: remote.clone(),
+            node,
+            quote: q.hash,
+            ceiling: q.credits,
+            approved: false,
+            exceptions,
+        };
+        let result = dreamina::run(self, p, project, run, Some(&epoch))?;
+        let submit = string(&result["submit"])?.to_owned();
+        self.production_scope(profile, project, |_, w| {
+            if w.policy.same(&epoch, project) {
+                w.policy.order = Some(Order {
+                    submit,
+                    rev,
+                    version,
+                    remote,
+                    alternate,
+                });
+            }
+            Ok(result)
+        })
+    }
+    fn follow(
+        &self,
+        app: &AppHandle,
+        p: &WorkspaceProfile,
+        project: &str,
+        epoch: &str,
+        submit: &str,
+    ) -> Res<Value> {
+        let profile = Some(p.id.as_str());
+        self.production_scope(profile, project, |_, w| {
+            w.policy.tracking(epoch, project, submit)
+        })?;
+        let identity = account(p);
+        self.production_scope(profile, project, |_, w| {
+            w.policy.tracking(epoch, project, submit)?;
+            w.policy.account(identity.as_deref())
+        })?;
+        let mut result = dreamina::recover(self, p, project, submit)?;
+        if result["settled"].is_null() {
+            if !matches!(
+                result["state"].as_str(),
+                Some("queued" | "running" | "pending" | "processing" | "submitted" | "in_progress")
+            ) {
+                return Err(
+                    "처리 상태가 불분명합니다. 재제출하지 말고 접수 번호로 결과를 확인하세요."
+                        .into(),
+                );
+            }
+            return Ok(result);
+        }
+        let order = self.production_scope(profile, project, |_, w| {
+            w.policy.tracking(epoch, project, submit)?;
+            w.policy.order.take().ok_or(CHANGED.into())
+        })?;
+        if result["image"] != true {
+            return Ok(result);
+        }
+        let receipt = dreamina::collect(self, app, p, project, &result, Some(epoch))?;
+        let id = string(&receipt["id"])?;
+        let proof = self.extract_review(app, &p.id, project, id, false)?;
+        result["take"] = json!(id);
+        result["scan"] = proof["scan"].clone();
+        let version = order.version.clone();
+        let rev = order.rev;
+        let remote = order.remote.clone();
+        if let Some(node) = order.correction(&proof)? {
+            let room = self.production_scope(profile, project, |db, w| {
+                Ok(w.policy.resume(db, project, epoch, &version).is_ok())
+            })?;
+            if room {
+                self.recheck(&p.id, project, rev, &version, "dreamina")?;
+                let request = Request::Produce {
+                    epoch: epoch.to_owned(),
+                    rev,
+                    version,
+                    remote,
+                    node,
+                    exceptions: vec![],
+                    alternate: None,
+                };
+                let mut next = self.order(p, project, request, true)?;
+                next["previous"] = json!(id);
+                return Ok(next);
+            }
+        }
+        Ok(result)
     }
 }

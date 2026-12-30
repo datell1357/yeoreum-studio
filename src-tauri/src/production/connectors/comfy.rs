@@ -292,7 +292,7 @@ pub(super) fn receive(
     }
     let tx = db.transaction().map_err(msg)?;
     let id = uid();
-    let data = json!({"ref":result,"job":r.job,"width":r.width,"height":r.height,"bytes":r.data.len(),"ms":r.elapsed,"version":version,"scene":scene,"category":category});
+    let data = json!({"id":id,"ref":result,"job":r.job,"width":r.width,"height":r.height,"bytes":r.data.len(),"ms":r.elapsed,"version":version,"scene":scene,"category":category});
     if let Some(version) = version {
         let n: u32 = tx
             .query_row(

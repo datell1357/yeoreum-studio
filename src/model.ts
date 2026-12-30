@@ -139,6 +139,9 @@ export type Report = {
   passed: boolean
 }
 export type Budget = {
+  mode: 'manual' | 'auto' | 'unattended'
+  epoch?: string
+  stopped?: string | null
   remaining: string | null
   limit: string | null
   spent: string

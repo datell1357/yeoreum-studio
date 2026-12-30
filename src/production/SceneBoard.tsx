@@ -14,10 +14,12 @@ import {
   Video,
 } from 'lucide-react'
 import { useSession } from './session'
+import { BoardTakes } from './BoardTakes'
 import { useStudio } from '../workbench'
 import { checkBoard, columns, type Tile } from './board'
 import {
   listScenes,
+  isWeb,
   pad,
   rawOf,
   roles,
@@ -57,6 +59,8 @@ function Node({ tile, shot, versions }: { tile: Tile; shot: Shot; versions: Vers
     else if (step === 4) {
       setDock('제작 도구')
       showPanel()
+    } else if (step === 5 && takes.length) {
+      move(5)
     } else if (step === 5) {
       setDock('씬 정보')
       showPanel()
@@ -117,12 +121,23 @@ function Node({ tile, shot, versions }: { tile: Tile; shot: Shot; versions: Vers
           <b className="node-model truncate">{shot.model}</b>
           <span>
             {targets[shot.platform]} ·{' '}
-            {shot.platform === 'local' ? '로컬' : shot.platform === 'dreamina' ? 'CLI' : 'MCP'}
+            {isWeb(shot)
+              ? '웹'
+              : shot.platform === 'local'
+                ? '로컬'
+                : shot.platform === 'dreamina'
+                  ? 'CLI'
+                  : 'MCP'}
           </span>
-          <span>{shot.aspect} · 480p 초안</span>
+          <span>
+            {shot.aspect} · {shot.branch?.kind === 'upscale_promote' ? '승격 초안' : '480p 초안'}
+          </span>
           <span>{shot.cuts.some((c) => c.sound || c.dialogue) ? '소리 지시 있음' : '무음'}</span>
           <div className="p-end" />
-          <strong className="node-count">테이크 {takes.length}</strong>
+          <strong className="node-count">
+            테이크 {takes.length}
+            {takes.some((t) => t.locked) ? ' · 확정 잠금' : ''}
+          </strong>
         </div>
       )}
       {step === 5 && (
@@ -145,7 +160,9 @@ function Node({ tile, shot, versions }: { tile: Tile; shot: Shot; versions: Vers
                   '초'
                 : '예상 길이 ' + secs(length) + '초'}
             </b>
-            <span className="truncate">{shot.notes || '편집 메모 추가'}</span>
+            <span className="truncate">
+              {takes.length ? '검수 열기 · ' + takes.length + '개' : shot.notes || '편집 메모 추가'}
+            </span>
           </div>
         </>
       )}
@@ -228,6 +245,7 @@ export function Board() {
           겹침 {result.overlap} · 역방향 {result.reverse} · 고립 {result.orphan}
         </span>
         <span className="p-end" />
+        <BoardTakes />
         <button
           className="btn"
           title="현재 씬에 맞추기"

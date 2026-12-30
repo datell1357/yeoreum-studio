@@ -24,8 +24,9 @@ import { PromptWorkspace, PromptPanel } from './Prompts'
 import { Tools } from './Tools'
 import './workspace.css'
 
+const Review = lazy(() => import('./Review'))
 const Direct = lazy(() => import('./Direct'))
-const titles = ['', '기획', '시트와 공간', '연출안', '프롬프트와 캔버스']
+const titles = ['', '기획', '시트와 공간', '연출안', '프롬프트와 캔버스', '프레임 검수']
 function SceneMenu() {
   const { body, row, edit, choose, setModal } = useSession()
   const close = () => setModal(null)
@@ -162,9 +163,9 @@ function ProductionBar() {
             {!dirty && rev ? '저장됨' : '저장'}
             {dirty && <i />}
           </button>
-          {phase < 4 && (
+          {phase < 5 && (
             <button className="btn forward-production" onClick={() => move((phase + 1) as Phase)}>
-              {phase === 2 ? '연출안' : '캔버스'}
+              {phase === 2 ? '연출안' : phase === 3 ? '캔버스' : '검수'}
               <ArrowRight size={15} />
             </button>
           )}
@@ -210,7 +211,15 @@ export function ProductionMain() {
           </div>
         }
       >
-        {phase === 2 ? <Sheets /> : phase === 3 ? <Direct /> : <PromptWorkspace />}
+        {phase === 2 ? (
+          <Sheets />
+        ) : phase === 3 ? (
+          <Direct />
+        ) : phase === 5 ? (
+          <Review key={row.shot.id} />
+        ) : (
+          <PromptWorkspace />
+        )}
       </Suspense>
       {modal === 'scenes' && <SceneMenu />}
       {modal === 'tools' && (
@@ -224,20 +233,31 @@ export function ProductionMain() {
   )
 }
 export function ProductionDock({ drawer, close }: { drawer: boolean; close: () => void }) {
-  const { ready, phase, panel } = useSession()
+  const { ready, phase, panel, setReviewDock } = useSession()
   return (
     <aside
       className={'inspector production-panel' + (drawer ? ' drawer' : '')}
       aria-label={titles[phase] + ' 속성'}
     >
       <header className="inspector-head row">
-        <h2>{phase === 3 ? '연출 패널' : phase === 4 ? '제작 설정' : '시트 설정'}</h2>
+        <h2>
+          {phase === 3 ? '연출 패널' : phase === 4 ? '제작 설정' : phase === 5 ? '테이크 검수' : '시트 설정'}
+        </h2>
         {phase === 3 && <span className="p-sub">{panel}</span>}
         <IconButton label="속성 패널 닫기" onClick={close}>
           <X />
         </IconButton>
       </header>
-      {ready && (phase === 2 ? <SheetPanel /> : phase === 3 ? <DirectPanel /> : <PromptPanel />)}
+      {ready &&
+        (phase === 2 ? (
+          <SheetPanel />
+        ) : phase === 3 ? (
+          <DirectPanel />
+        ) : phase === 5 ? (
+          <div ref={setReviewDock} className="review-dock" />
+        ) : (
+          <PromptPanel />
+        ))}
     </aside>
   )
 }

@@ -70,24 +70,45 @@ pub fn list(db: &Connection, project: &str) -> Res<Vec<Value>> {
     let mut query=db.prepare("SELECT v.id,v.scene_id,v.version_no,v.mode,v.blocks_json,v.raw_text,v.target_model,v.target_platform,v.diff_from_parent_json,v.change_summary_line,v.ref_snapshot_json,v.created_at,v.preflight_report_json
         FROM prompt_versions v JOIN scenes s ON v.scene_id=s.id JOIN blocks b ON b.id=s.block_id
         WHERE b.project_id=? ORDER BY v.created_at DESC,v.version_no DESC").map_err(msg)?;
-    let mut takes=db.prepare("SELECT take_code,file_rel_path,is_locked,file_sha256,media_kind FROM takes WHERE prompt_version_id=? ORDER BY rowid").map_err(msg)?;
+    let mut takes=db.prepare("SELECT take_code,file_rel_path,is_locked,file_sha256,media_kind,id,lineage_kind,parent_take_id,qa_status,qa_scores_json,failure_category,refund_note,width,height,fps,duration_sec,resolution_tier FROM takes WHERE prompt_version_id=? ORDER BY rowid").map_err(msg)?;
     let mut rows = query.query([project]).map_err(msg)?;
     let mut versions = Vec::new();
     while let Some(r) = rows.next().map_err(msg)? {
         let text = |i| r.get::<_, String>(i).map_err(msg);
         let parsed = |i| serde_json::from_str::<Value>(&text(i)?).map_err(msg);
         let id = text(0)?;
-        let results=takes.query_map([&id],|r|Ok(json!({"code":r.get::<_,String>(0)?,"file":r.get::<_,String>(1)?,"locked":r.get::<_,bool>(2)?,"hash":r.get::<_,String>(3)?,"kind":r.get::<_,String>(4)?}))).map_err(msg)?.collect::<Result<Vec<_>,_>>().map_err(msg)?;
+        let results=takes.query_map([&id],|r|Ok(json!({"code":r.get::<_,String>(0)?,"file":r.get::<_,String>(1)?,"locked":r.get::<_,bool>(2)?,"hash":r.get::<_,String>(3)?,"kind":r.get::<_,String>(4)?,"id":r.get::<_,String>(5)?,"lineage":r.get::<_,String>(6)?,"parent":r.get::<_,Option<String>>(7)?,"status":r.get::<_,String>(8)?,"scores":r.get::<_,Option<String>>(9)?.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"failure":r.get::<_,Option<String>>(10)?,"refund":r.get::<_,Option<String>>(11)?,"width":r.get::<_,Option<u32>>(12)?,"height":r.get::<_,Option<u32>>(13)?,"fps":r.get::<_,Option<f64>>(14)?,"duration":r.get::<_,Option<f64>>(15)?,"tier":r.get::<_,String>(16)?}))).map_err(msg)?.collect::<Result<Vec<_>,_>>().map_err(msg)?;
         let report = parsed(12)?;
         versions.push(json!({"id":id,"scene":text(1)?,"number":r.get::<_,i64>(2).map_err(msg)?,"mode":text(3)?,
             "fields":parsed(4)?,"raw":text(5)?,"model":text(6)?,"platform":text(7)?,"delta":parsed(8)?,"summary":text(9)?,
-            "refs":parsed(10)?,"created":r.get::<_,i64>(11).map_err(msg)?,"file":report["file"],"results":results,"read":report["read"]}));
+            "refs":parsed(10)?,"created":r.get::<_,i64>(11).map_err(msg)?,"file":report["file"],"results":results,"read":report["read"],"web":report["web"],"branch":report["branch"],"preview":report["preview"]}));
     }
     Ok(versions)
 }
+
+// Load exactly the published draft. Never combine earlier camera cuts with the current scene.
+pub(super) fn snapshot(db: &Connection, w: &Workspace, project: &str, version: &str) -> Res<Value> {
+    let report = takes::report(db, project, version)?;
+    let rel = string(&report["file"])?;
+    if !rel.starts_with(&format!("{}/", ws::SLOTS[1])) {
+        return Err(DENIED.into());
+    }
+    let root = w.locate(db, Some(project))?;
+    let data = read_blob(&resolve(&root, rel)?, 16 << 20)?;
+    let hash:String=db.query_row("SELECT artifact_sha256 FROM audit_events WHERE project_id=? AND event_type='prompt_versioned' AND target_id=? ORDER BY id DESC LIMIT 1",params![project,version],|r|r.get(0)).map_err(|_|CHANGED)?;
+    if ws::sha(&data) != hash {
+        return Err("발행 원문이 변경됐습니다. 원본 파일을 확인하세요.".into());
+    }
+    let mut doc: Value = serde_json::from_slice(&data).map_err(msg)?;
+    if doc["id"] != version || doc["draft"]["id"] != doc["scene"] || doc["receipt"] != report {
+        return Err(CHANGED.into());
+    }
+    Ok(doc["draft"].take())
+}
+
 pub fn publish(
     db: &mut Connection,
-    w: &Workspace,
+    w: &mut Workspace,
     project: &str,
     rev: i64,
     exceptions: Vec<Exception>,
@@ -153,8 +174,32 @@ pub fn publish(
     let ts = now();
     receipt["file"] = json!(file);
     receipt["stage"] = json!(scene.stamp);
+    receipt["web"] = json!(draft::is_web(s));
+    receipt["branch"] = s["branch"].clone();
+    takes::lineage(&tx, w, project, &scene.id, &receipt)?;
+    let stamp = draft::output_stamp(s)?;
+    let mut preview = storage::doc(&tx, project, &format!("previs/{}", scene.id))?["value"].clone();
+    if preview["stamp"] != stamp && !receipt["branch"].is_null() {
+        let previous:Option<String>=tx.query_row(
+            "SELECT json_extract(preflight_report_json,'$.preview') FROM prompt_versions WHERE scene_id=? AND json_extract(preflight_report_json,'$.preview.stamp')=? ORDER BY version_no DESC LIMIT 1",
+            params![scene.id,stamp],|r|r.get(0)).optional().map_err(msg)?;
+        if let Some(previous) = previous {
+            preview = serde_json::from_str(&previous).map_err(msg)?;
+        }
+    }
+    if preview["stamp"] == stamp {
+        let path = resolve(&root, string(&preview["file"])?)?;
+        if preview["scene"] != scene.id || file_hash(&path)? != string(&preview["digest"])? {
+            return Err("촬영본이 변경됐습니다. 다시 촬영한 뒤 발행하세요.".into());
+        }
+        receipt["preview"] = preview;
+        receipt["blocking"] = json!({"aspect":s["aspect"],"cuts":items(&s["cuts"])?.iter().map(|c|json!({"actors":c["actors"],"frames":c["frames"],"camera":c["camera"],"set":c["set"]})).collect::<Vec<_>>()});
+    }
     let payload = json!({"format":1,"id":id,"scene":scene.id,"code":scene.code,"number":number,"parent":parent,"summary":line,"created":ts,"raw":text,"delta":delta,"receipt":receipt,"draft":s});
     let bytes = serde_json::to_vec_pretty(&payload).map_err(msg)?;
+    if bytes.len() > 16 << 20 {
+        return Err("발행 자료가 16MB를 넘습니다. 사용하지 않는 원문을 정리하세요.".into());
+    }
     let hash = ws::sha(&bytes);
     tx.execute(
         "INSERT INTO prompt_versions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -196,6 +241,7 @@ pub fn publish(
         }
         return Err(msg(e));
     }
+    w.writes.mark(&path, hash);
     Ok(json!({"file":file,"versions":list(db,project)?}))
 }
 

@@ -567,3 +567,42 @@
 .p-num > div:has(small) input[type='number'] {
   padding-right: 30px;
 }
+.extension-location input,
+.bridge-state input {
+  width: 100%;
+}
+.extension-location p {
+  padding: 8px 0;
+}
+.bridge-state {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.bridge-state strong {
+  font-weight: 550;
+  color: var(--action);
+}
+.bridge-state[data-state='done'] strong {
+  color: var(--green);
+}
+.bridge-state[data-state='failed'] strong {
+  color: #ffaca0;
+}
+.transfer-check pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 26vh;
+  overflow: auto;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--soft);
+  background: var(--input);
+  padding: 12px;
+  border-radius: 6px;
+  user-select: text;
+  -webkit-user-select: text;
+}

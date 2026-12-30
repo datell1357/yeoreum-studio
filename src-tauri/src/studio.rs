@@ -31,6 +31,8 @@ pub struct Session {
     pub picked: HashSet<PathBuf>,
 }
 pub struct Workspace {
+    pub bridge: Option<crate::production::bridge::Job>,
+    pub policy: crate::production::policy::Policy,
     pub profile: WorkspaceProfile,
     pub projects: Vec<Project>,
     pub wiki: Wiki,
@@ -170,6 +172,8 @@ impl Workspace {
             ws::store(db, &p)?;
         }
         Ok(Self {
+            bridge: None,
+            policy: Default::default(),
             profile: p,
             projects,
             wiki,
@@ -195,6 +199,10 @@ impl Workspace {
         self.profile.updated_at = storage::now();
         self.profile.active_rule_packs = active_packs(&self.packs, &self.profile);
         ws::store(db, &self.profile)
+    }
+    pub fn disarm(&mut self) {
+        self.policy.reset();
+        self.bridge = None;
     }
     pub fn invalidate(&mut self) {
         self.revision += 1;
@@ -299,6 +307,9 @@ impl Workspace {
             }
         } else if document.is_some() {
             return Err(CHANGED.into());
+        }
+        if self.profile.prefs.project != project {
+            self.disarm()
         }
         if self.profile.prefs.project != project || self.profile.prefs.document != document {
             self.invalidate();

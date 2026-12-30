@@ -32,6 +32,10 @@ fn units(text: &str) -> Res<i64> {
         .ok_or_else(|| AMOUNT.into())
 }
 
+pub(crate) fn covers(text: &str, ceiling: u64) -> Res<bool> {
+    Ok(units(text)? >= units(&ceiling.to_string())?)
+}
+
 fn decimal(n: i64) -> String {
     let (whole, fraction) = (n / SCALE, n % SCALE);
     if fraction == 0 {
@@ -129,6 +133,16 @@ impl Budget {
 pub(crate) fn view(db: &mut Connection, project: &str) -> Res<Value> {
     ledger(db, project, |db, project| {
         Budget::read(db, project)?.snapshot()
+    })
+}
+
+pub(crate) fn validate_cap(db: &mut Connection, project: &str, cap: &str) -> Res<()> {
+    let cap = units(cap)?;
+    ledger(db, project, |db, key| {
+        if cap <= Budget::read(db, key)?.used()? {
+            return Err("현재 지출과 예약을 넘는 양의 한도를 정하세요.".into());
+        }
+        Ok(())
     })
 }
 

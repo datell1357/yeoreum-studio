@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import { CheckCircle2, Plug, RefreshCw, ShieldCheck } from 'lucide-react'
 import { useStudio } from '../workbench'
 import { useSession } from './session'
-import { pad, roles, targets, type Shot, type Sheet, type Stored } from './production'
+import { WebBridge } from './WebBridge'
+import { pad, isWeb, roles, targets, type Shot, type Sheet, type Stored } from './production'
 import { Group, Pick, Text } from './controls'
 
 type Status = {
@@ -23,32 +24,66 @@ type Status = {
 }
 type Diagnostic = { width: number; height: number; bytes: number; hash: string; ms: number; job: string }
 type Quote = { video: boolean; ceiling: number; quote: string; model: string; item: string; count: number }
-type Result = { submit: string; state: string; results?: number; settled?: number | null }
+type Result = {
+  take?: string
+  previous?: string
+  image?: boolean
+  submit: string
+  state: string
+  results?: number
+  settled?: number | null
+}
 export function Target() {
   const { shot, edit } = useSession()
   return (
-    <Pick
-      label="플랫폼"
-      value={shot.platform}
-      options={targets}
-      change={(k) =>
-        edit((s) => {
-          s.platform = k
-          const key = Object.keys(s.originals).find((v) => v.startsWith(k + '/'))
-          s.model = key ? key.slice(k.length + 1) : targets[k]
-        })
-      }
-    />
+    <>
+      <Pick
+        label="플랫폼"
+        value={shot.platform}
+        options={targets}
+        change={(k) =>
+          edit((s) => {
+            s.platform = k
+            s.web = !['local', 'dreamina', 'newtake'].includes(k)
+            const key = Object.keys(s.originals).find((v) => v.startsWith(k + '/'))
+            s.model = key ? key.slice(k.length + 1) : targets[k]
+          })
+        }
+      />
+      {shot.platform === 'dreamina' && (
+        <Pick
+          label="연결 방법"
+          value={shot.web ? 'web' : 'cli'}
+          options={{ cli: '공식 CLI', web: '브라우저 확장' }}
+          change={(v) =>
+            edit((s) => {
+              s.web = v === 'web'
+            })
+          }
+        />
+      )}
+    </>
   )
 }
 export function Tools() {
   const { shot } = useSession()
+  if (isWeb(shot))
+    return (
+      <>
+        <Group title="전달 대상">
+          <Target />
+        </Group>
+        <WebBridge key={shot.id + '/' + shot.platform} />
+      </>
+    )
   return <Connection key={shot.id + '/' + shot.platform} target={shot.platform} />
 }
 function Connection({ target }: { target: Shot['platform'] }) {
-  const { modal, notice, update, send } = useStudio()
+  const { modal, notice, update, send, budget, fail } = useStudio()
   const {
     query,
+    reviewTake,
+    busy,
     job,
     versions,
     rev,
@@ -102,7 +137,148 @@ function Connection({ target }: { target: Shot['platform'] }) {
         ),
     })
   }
+  const epoch = budget?.mode && budget.mode !== 'manual' ? budget.epoch : undefined
+  async function syncBudget() {
+    update(await send({ type: 'snapshot' }))
+  }
+  const [alternate, setAlternate] = useState('')
+  const [retry, allowRetry] = useState(false)
+  const [watch, track] = useState<{ epoch: string; submit: string; until: number } | null>(null)
+  const current = useRef({ info, version, dirty, epoch, busy, reviewTake })
+  current.current = { info, version, dirty, epoch, busy, reviewTake }
+  const refresh = async () => {
+    const data = await query<Stored>({ op: 'load' })
+    setVersions(data.versions)
+  }
+  useEffect(() => {
+    allowRetry(false)
+    setAlternate('')
+  }, [epoch, version, remote, node])
+  useEffect(() => {
+    if (!watch) return
+    if (watch.epoch !== epoch) {
+      track(null)
+      return
+    }
+    let active = true,
+      timer = 0
+    async function poll(order: NonNullable<typeof watch>) {
+      if (!active) return
+      if (Date.now() > order.until) {
+        track(null)
+        notice('자동 조회를 마쳤습니다. 접수 번호로 결과를 확인하세요.', true)
+        return
+      }
+      const context = current.current
+      if (context.busy) {
+        timer = window.setTimeout(() => poll(order), 3000)
+        return
+      }
+      try {
+        const row = await call<Result>('follow', { submit: order.submit, epoch: order.epoch })
+        if (!active) return
+        receive(row)
+        recover(row.submit)
+        if (row.take || row.previous) await refresh()
+        if (!active) return
+        if (row.settled == null) {
+          if (row.previous) notice('첫 시트가 단색이어서 지정한 두 번째 노드를 제출했습니다.')
+          if (row.submit !== order.submit) track({ ...order, submit: row.submit })
+          else timer = window.setTimeout(() => poll(order), 5000)
+        } else {
+          track(null)
+          const ctx = current.current
+          if (ctx.info)
+            set({ ...ctx.info, pending: ctx.info.pending?.filter((j) => j.submit !== row.submit) })
+          if (row.take && !ctx.dirty && !ctx.busy && ctx.epoch === order.epoch && ctx.version === version)
+            ctx.reviewTake(row.take)
+          else
+            notice(
+              row.image
+                ? '받은 시트를 검수에서 확인하세요.'
+                : '영상은 03_테이크에 저장한 뒤 검수에서 등록하세요.'
+            )
+        }
+      } catch (e) {
+        if (!active) return
+        track(null)
+        const key = String(e).match(/[0-9a-f-]{36}$/)?.[0]
+        if (key) recover(key)
+        fail(e)
+      } finally {
+        if (active) await syncBudget().catch(fail)
+      }
+    }
+    timer = window.setTimeout(() => poll(watch), 3000)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [watch, epoch])
+  function collect() {
+    let id = ''
+    void job('공식 시트를 확인하는 중', async () => {
+      const receipt = await call<{ id: string }>('collect', { submit, approved: true })
+      await refresh()
+      id = receipt.id
+      await syncBudget()
+    }).then(() => {
+      if (id) reviewTake(id)
+    })
+  }
+  function produce() {
+    if (!epoch || budget?.stopped || !canRun) return
+    void job('견적 확인 및 제출 중', async () => {
+      try {
+        review(null)
+        const r = await call<Result>('produce', {
+          remote,
+          node,
+          rev,
+          version,
+          epoch,
+          exceptions,
+          alternate: retry ? alternate.trim() : null,
+        })
+        receive(r)
+        recover(r.submit)
+        allowRetry(false)
+        track({ epoch, submit: r.submit, until: Date.now() + 600000 })
+      } catch (e) {
+        const key = String(e).match(/[0-9a-f-]{36}$/)?.[0]
+        if (key) recover(key)
+        throw e
+      } finally {
+        await syncBudget()
+      }
+    })
+  }
   function generate() {
+    if (epoch) {
+      if (budget?.stopped) return
+      let id = ''
+      void job('로컬 생성과 기술 검사 중', async () => {
+        try {
+          const r = await call<{ id: string; attempts: number }>('generate', {
+            version,
+            rev,
+            role: category,
+            checkpoint,
+            exceptions,
+            epoch,
+            approved: false,
+          })
+          setVersions((await query<Stored>({ op: 'load' })).versions)
+          id = r.id
+          notice('로컬 시트 ' + r.attempts + '장 생성 및 검사 완료')
+        } finally {
+          await syncBudget()
+        }
+      }).then(() => {
+        if (id) reviewTake(id)
+      })
+      return
+    }
     modal({
       kind: 'confirm',
       title: '시트 한 장을 생성할까요?',
@@ -166,6 +342,14 @@ function Connection({ target }: { target: Shot['platform'] }) {
   }
   return (
     <>
+      {budget?.stopped && (
+        <Group title="실행 중단">
+          <p className="p-warn">{budget.stopped}</p>
+          <button className="btn" onClick={() => modal({ kind: 'budget' })}>
+            한도와 실행 방식 확인
+          </button>
+        </Group>
+      )}
       <Group title="공식 연결" extra={<Plug size={16} />}>
         <Target />
         <button className="btn" onClick={status}>
@@ -230,12 +414,18 @@ function Connection({ target }: { target: Shot['platform'] }) {
                   참조가 없는 발행본으로 텍스트 기반 이미지 한 장을 만듭니다. 기본 체크포인트 로더와 호환되는
                   모델을 선택하세요.
                 </p>
+                {epoch && (
+                  <p>
+                    시트를 검사하고 전체가 단색이면 같은 원문으로 최대 두 번 더 시도합니다. 결과는 모두
+                    보존합니다.
+                  </p>
+                )}
                 <button
                   className="btn primary"
-                  disabled={!canRun || !checkpoint || !!shot.refs.length}
+                  disabled={!canRun || !checkpoint || !!shot.refs.length || !!budget?.stopped}
                   onClick={generate}
                 >
-                  v{pad(versions[0]?.number ?? 0)} 한 장 생성
+                  v{pad(versions[0]?.number ?? 0)} {epoch ? '생성 후 검사' : '한 장 생성'}
                 </button>
               </>
             ) : (
@@ -307,10 +497,74 @@ function Connection({ target }: { target: Shot['platform'] }) {
                 review(null)
               }}
             />
-            <button className="btn" onClick={price} disabled={!version || dirty || !node || !remote}>
-              저장된 노드 견적 확인
-            </button>
-            {quote && (
+            {epoch ? (
+              <>
+                <p>
+                  {budget?.mode === 'auto'
+                    ? '자동 · 잔여 ' + budget.remaining + ' 크레딧'
+                    : '무승인 · 별도 견적 승인 없이 과금됩니다.'}
+                </p>
+                {info.images?.includes(shot.model) && !exceptions.length && (
+                  <>
+                    <label className="mode-consent">
+                      <input
+                        type="checkbox"
+                        checked={retry}
+                        disabled={!!watch}
+                        onChange={(e) => allowRetry(e.target.checked)}
+                      />
+                      첫 시트가 단색이면 다른 노드로 한 번 더 생성합니다. 최대 2건 과금에 동의합니다.
+                    </label>
+                    {retry && (
+                      <Text
+                        label="같은 원문과 모델을 쓰는 대체 노드 ID"
+                        value={alternate}
+                        change={setAlternate}
+                      />
+                    )}
+                  </>
+                )}
+                <button
+                  className="btn primary"
+                  disabled={
+                    !canRun ||
+                    !node ||
+                    !remote ||
+                    !!budget?.stopped ||
+                    !!watch ||
+                    (retry && (!alternate.trim() || alternate.trim() === node.trim()))
+                  }
+                  onClick={produce}
+                >
+                  {retry ? '새 견적으로 최대 두 건 제출' : '새 견적으로 한 건 제출'}
+                </button>
+                {watch && (
+                  <>
+                    <p>결과와 정산을 확인하는 중입니다. 이 패널을 닫으면 자동 조회도 멈춥니다.</p>
+                    <button
+                      className="btn"
+                      onClick={async () => {
+                        track(null)
+                        try {
+                          await send({ type: 'stop' })
+                          await syncBudget()
+                          notice('후속 실행을 중단했습니다. 접수한 작업은 결과를 확인하세요.')
+                        } catch (e) {
+                          fail(e)
+                        }
+                      }}
+                    >
+                      후속 실행 중단
+                    </button>
+                  </>
+                )}
+              </>
+            ) : (
+              <button className="btn" onClick={price} disabled={!version || dirty || !node || !remote}>
+                저장된 노드 견적 확인
+              </button>
+            )}
+            {!epoch && quote && (
               <>
                 <p>
                   {quote.model} · {quote.count}건 · 최대 {quote.ceiling} 크레딧
@@ -345,7 +599,7 @@ function Connection({ target }: { target: Shot['platform'] }) {
             />
             <button
               className="btn"
-              disabled={!submit}
+              disabled={!submit || !!watch}
               onClick={() =>
                 job('상태 확인 중', async () => {
                   const r = await call<Result>('status_of', { submit })
@@ -358,6 +612,14 @@ function Connection({ target }: { target: Shot['platform'] }) {
             >
               결과 조회
             </button>
+            {result?.settled != null && result.submit === submit && result.image === true && (
+              <button className="btn primary" disabled={!!busy || !!watch} onClick={collect}>
+                시트 수령 및 검수
+              </button>
+            )}
+            {result?.settled != null && result.image === false && (
+              <p>영상은 작품의 03_테이크에 저장한 뒤 검수에서 등록하세요.</p>
+            )}
             {result && (
               <p>
                 {result.state} · {result.results ?? 0}개 ·{' '}

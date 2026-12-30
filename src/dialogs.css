@@ -233,3 +233,39 @@
 .guide .mono {
   font-size: 11px;
 }
+.mode-options {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  background: var(--input);
+  border-radius: 7px;
+  padding: 4px;
+}
+.mode-options button {
+  padding: 7px 0;
+  color: var(--soft);
+  border-radius: 5px;
+}
+.mode-options button[aria-pressed='true'] {
+  color: var(--action);
+  background: var(--raised);
+}
+.mode-options button[data-mode='unattended'][aria-pressed='true'],
+.mode-consent,
+.mode[data-mode='unattended'] {
+  color: #ff9690;
+}
+.mode-consent {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 13px;
+}
+.mode-consent input {
+  accent-color: var(--red);
+  width: 16px;
+  height: 16px;
+}
+.mode[data-mode='auto'] {
+  color: var(--action);
+}

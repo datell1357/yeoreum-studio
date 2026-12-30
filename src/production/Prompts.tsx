@@ -158,6 +158,7 @@ function BlockEditor() {
                   edit((s) => {
                     const [platform, ...model] = k.split('/')
                     s.platform = platform as Shot['platform']
+                    s.web = !['local', 'dreamina', 'newtake'].includes(platform)
                     s.model = model.join('/')
                   })
                 }
@@ -219,7 +220,7 @@ function VersionRef({ item, index }: { item: Sheet; index: number }) {
 }
 function VersionContent({ item: v }: { item: Version }) {
   const { modal } = useStudio()
-  const { edit, setTab, reveal } = useSession()
+  const { edit, setTab, reveal, reviewTake } = useSession()
   const [style, select] = useState<'변경 비교' | '원문'>('변경 비교')
   const [cursor, jump] = useState(0)
   const diff = useRef<HTMLPreElement>(null)
@@ -245,6 +246,8 @@ function VersionContent({ item: v }: { item: Version }) {
       run: () => {
         edit((s) => {
           s.platform = v.platform
+          s.web = v.web ?? false
+          delete s.branch
           s.model = v.model
           s.fields = structuredClone(v.fields)
           s.originals[rawKey(s)] = v.raw
@@ -329,9 +332,27 @@ function VersionContent({ item: v }: { item: Version }) {
       <div className="version-refs">
         {v.results.map((r) => (
           <figure key={r.code}>
-            <SheetImage item={{ rel: r.file, name: r.code }} />
+            <button className="take-result" onClick={() => reviewTake(r.id)} title={r.code + ' 검수 열기'}>
+              {r.kind === 'image' ? (
+                <SheetImage item={{ rel: r.file, name: r.code }} />
+              ) : (
+                <>
+                  <Clock3 size={18} />
+                  검수 열기
+                </>
+              )}
+            </button>
             <figcaption>
-              {r.code} · {r.locked ? '확정' : '검수 전'}
+              {r.code} ·{' '}
+              {r.locked
+                ? '확정'
+                : r.status === 'passed'
+                  ? '채택'
+                  : r.status === 'needs_edit'
+                    ? '수정'
+                    : r.status === 'rejected'
+                      ? '기각'
+                      : '검수 전'}
             </figcaption>
           </figure>
         ))}

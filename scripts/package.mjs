@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
-import { statSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
+import assert from 'node:assert/strict'
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 
@@ -38,3 +39,24 @@ for (const name of ['ffmpeg', 'ffprobe']) {
 for (const name of ['NOTICE.md', 'LICENSE.md', 'COPYING.LGPLv2.1', 'THIRD_PARTY.txt']) {
   if (!statSync(resolve(media, name)).isFile()) throw Error('영상 도구 고지 파일 누락')
 }
+const source = resolve('src-tauri/extension')
+const bundled = resolve(root, 'Contents/Resources/extension')
+const files = (path) =>
+  readdirSync(path, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile())
+    .map((e) => resolve(e.parentPath, e.name).slice(path.length + 1))
+    .sort()
+const expected = files(source)
+assert.deepEqual(files(bundled), expected)
+for (const relative of expected) {
+  assert.deepEqual(
+    readFileSync(resolve(bundled, relative)),
+    readFileSync(resolve(source, relative)),
+    relative
+  )
+}
+const manifest = JSON.parse(readFileSync(resolve(bundled, 'manifest.json'), 'utf8'))
+assert.equal(manifest.version, JSON.parse(readFileSync('package.json', 'utf8')).version)
+assert.equal(manifest.manifest_version, 3)
+assert.equal(expected.filter((p) => p.startsWith('sites/')).length, 5)
+console.log('확장 원본과 번들 대조', expected.length, '파일 일치')

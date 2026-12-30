@@ -1,3 +1,10 @@
+.board-takes {
+  display: grid;
+  gap: 16px;
+}
+.board-takes .row {
+  flex-wrap: wrap;
+}
 .board-shell {
   display: flex;
   min-height: 340px;

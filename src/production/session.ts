@@ -1,3 +1,4 @@
+import type { ReviewDraft } from './frames'
 import { createContext, useContext, useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import type { Exception, Report, WikiContext, Project, Send } from '../model'
 import {
@@ -21,7 +22,7 @@ import {
 import type { Cut, View } from './scene-types'
 import { makeBoard, checkBoard } from './board'
 import { Timeline } from './clock'
-export type Phase = 1 | 2 | 3 | 4
+export type Phase = 1 | 2 | 3 | 4 | 5
 export type Panel = '카메라' | '배우' | '소품' | '조명' | '컷' | '출력'
 export type Tab = '블록' | '캔버스' | '버전'
 export type Dock = '검사' | '제작 도구' | '씬 정보'
@@ -57,6 +58,14 @@ export function useProductionState({ project, send, revision, notice, fail, show
     [attempt, retry] = useState(0)
   const [busy, setBusy] = useState(''),
     [rev, setRev] = useState(0)
+  // Unsaved decisions stay local to this work and never write feedback.
+  const reviewDrafts = useMemo(() => new Map<string, ReviewDraft>(), [projectId])
+  const [takeId, selectTake] = useState('')
+  const [reviewDock, setReviewDock] = useState<HTMLDivElement | null>(null)
+  function reviewTake(id: string) {
+    selectTake(id)
+    move(5)
+  }
   const [versions, setVersions] = useState<Version[]>([]),
     [outputs, setOutputs] = useState<Output[]>([])
   const [audit, setAudit] = useState<Audit | null>(null),
@@ -105,6 +114,7 @@ export function useProductionState({ project, send, revision, notice, fail, show
     lock.current = false
     setModal(null)
     setVersions([])
+    selectTake('')
     setOutputs([])
     setTab('블록')
     setDock('검사')
@@ -363,6 +373,12 @@ export function useProductionState({ project, send, revision, notice, fail, show
     busy,
     error,
     retry: () => retry((i) => i + 1),
+    reviewDrafts,
+    takeId,
+    reviewTake,
+    selectTake,
+    reviewDock,
+    setReviewDock,
     versions: sceneVersions,
     allVersions: versions,
     setVersions,

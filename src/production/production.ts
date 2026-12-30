@@ -26,7 +26,49 @@ export const roles = {
   prop: '소품',
   reference: '추가 참조',
 }
-export const targets = { local: 'ComfyUI', newtake: 'Newtake', dreamina: 'Dreamina' }
+export const targets = {
+  local: 'ComfyUI',
+  newtake: 'Newtake',
+  dreamina: 'Dreamina',
+  higgsfield: 'Higgsfield',
+  capcut: 'CapCut',
+  xbrush: 'XBRUSH',
+  gemini: 'Gemini',
+}
+export function isWeb(s: Pick<Shot, 'platform' | 'web'>) {
+  return !['local', 'newtake', 'dreamina'].includes(s.platform) || (s.platform === 'dreamina' && !!s.web)
+}
+export type Lineage = 'fresh_root' | 'incremental_edit' | 'upscale_promote'
+export type Branch = { kind: Lineage; take: string; hash: string }
+export type Scores = {
+  consistency: number
+  reality_coherence: number
+  controllability: number
+  notes: { frame: number; text: string }[]
+  comment: string
+  animation?: boolean[]
+}
+export type Take = {
+  id: string
+  code: string
+  file: string
+  hash: string
+  locked: boolean
+  kind: 'video' | 'image'
+  lineage: Lineage
+  parent: string | null
+  width: number
+  height: number
+  fps: number
+  duration: number
+  tier: string
+  status: 'pending' | 'needs_edit' | 'passed' | 'rejected'
+  scores: Scores | null
+  failure: string | null
+  refund: string | null
+}
+export const verdicts = { pending: '검수 전', needs_edit: '수정', passed: '채택', rejected: '기각' }
+
 export const headings = {
   genre_look: ['장르와 질감', 'Genre & Look'],
   references: ['참조', 'References'],
@@ -58,6 +100,8 @@ export type Shot = {
   aspect: Aspect
   model: string
   platform: keyof typeof targets
+  web?: boolean
+  branch?: Branch
   guide: string
   focus: string
   fields: Blocks
@@ -83,7 +127,10 @@ export type Version = {
   summary: string
   created: number
   file: string
-  results: { code: string; file: string; locked: boolean }[]
+  web?: boolean
+  preview?: Output
+  branch?: Branch
+  results: Take[]
 }
 // Sound, dialogue and directing notes do not change a silent preview.
 export const stageKey = (s: Shot) =>

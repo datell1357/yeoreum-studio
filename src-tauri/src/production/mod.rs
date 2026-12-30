@@ -1,8 +1,17 @@
 //! Project-scoped operations for sheets, staging and prompt versions.
+pub mod bridge;
 mod connectors;
 mod draft;
+mod media;
 mod model;
+pub mod policy;
+mod takes;
+#[cfg(feature = "app-qa")]
+pub(crate) use takes::integrity;
+mod feedback;
 pub mod previs;
+mod review;
+mod review_scan;
 mod versions;
 use crate::{
     asset_watcher,
@@ -77,6 +86,17 @@ pub enum Task {
         file: String,
         #[serde(default)]
         frame: u32,
+    },
+    Bridge {
+        request: bridge::Request,
+    },
+    Mode {
+        mode: policy::Mode,
+        limit: Option<String>,
+        confirmed: bool,
+    },
+    Take {
+        request: takes::Request,
     },
     Connect {
         request: connectors::Request,
@@ -234,13 +254,48 @@ impl Backend {
             } => self.frame(profile, project, &job, index, color, depth),
             Cancel { job } => self.cancel_render(profile, project, &job),
             Finish { job } => self.finish_render(app, profile, project, &job),
+            Bridge { request } => self.bridge(app, profile, project, request),
+            Mode {
+                mode,
+                limit,
+                confirmed,
+            } => {
+                if !confirmed {
+                    return Err("실행 방식과 한도를 직접 확인하세요.".into());
+                }
+                let (p, intent) = self.production_scope(Some(profile), project, |db, w| {
+                    if mode == policy::Mode::Auto {
+                        crate::credit_budget::validate_cap(
+                            db,
+                            project,
+                            limit
+                                .as_deref()
+                                .ok_or("자동 모드는 시작 전에 한도가 필요합니다.")?,
+                        )?
+                    }
+                    Ok((w.profile.clone(), w.policy.prepare()))
+                })?;
+                let account = if mode == policy::Mode::Manual {
+                    None
+                } else {
+                    connectors::account(&p)
+                };
+                self.production_scope(Some(profile), project, |db, w| {
+                    if !w.policy.current(&intent) {
+                        return Err(CHANGED.into());
+                    }
+                    w.policy
+                        .set(db, project, mode, limit.as_deref(), confirmed, account)
+                })
+            }
+            Take { request } => self.take(app, profile, project, request),
             Connect { request } => {
                 let _guard = self
                     .producer
                     .try_lock()
                     .map_err(|_| "이미 연결 작업을 처리 중입니다.")?;
                 scope(profile)?;
-                self.connect(profile, project, request)
+                self.connect(app, profile, project, request)
             }
             task => self.production_scope(Some(profile), project, |db, w| match task {
                 Load => draft::load(db, project),

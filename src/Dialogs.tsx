@@ -338,77 +338,174 @@ function AssetView({ item }: { item: Asset }) {
 }
 function Spending() {
   const { send, active, selected, modal, notice, update, state } = useStudio()
-  const [budget, setBudget] = useState<Budget | null>(null),
-    [limit, setLimit] = useState(''),
-    [error, setError] = useState('')
   const p = active ?? selected
+  const [budget, setBudget] = useState<Budget | null>(null),
+    [mode, choose] = useState<Budget['mode']>('manual')
+  const [limit, setLimit] = useState(''),
+    [error, fail] = useState(''),
+    [consent, allow] = useState(false),
+    [busy, lock] = useState(false)
+  const labels = { manual: '수동', auto: '자동', unattended: '무승인' }
+  const elevated = mode === 'unattended'
+  const stopped = budget?.stopped
   useEffect(() => {
-    if (!p) return
-    send<Budget>({ type: 'budget', project: p.id })
-      .then((b) => {
-        setBudget(b)
-        setLimit(b.limit ?? '')
-      })
-      .catch((e) => setError(errorText(e)))
-  }, [send, p?.id])
-  function save(e: FormEvent) {
-    e.preventDefault()
-    if (!p) return
-    send<Budget>({ type: 'set_budget', project: p.id, limit: limit.trim() || null })
-      .then(() => {
-        update({ ...state })
-        notice('작품의 크레딧 한도를 저장했습니다.')
-        modal(null)
-      })
-      .catch((e) => setError(errorText(e)))
+    let live = true
+    if (p)
+      send<Budget>({ type: 'budget', project: p.id })
+        .then((b) => {
+          if (!live) return
+          setBudget(b)
+          choose(b.mode)
+          setLimit(b.limit ?? '')
+        })
+        .catch((e) => fail(errorText(e)))
+    return () => {
+      live = false
+    }
+  }, [p?.id, send])
+  async function apply(stop = false) {
+    if (!p || !budget || busy || (!stop && elevated && !consent)) return
+    lock(true)
+    const next = stop ? 'manual' : mode
+    const cap = stop ? budget.limit : limit.trim() || null
+    try {
+      if (active)
+        await send({
+          type: 'production',
+          project: p.id,
+          task: { op: 'mode', mode: next, limit: cap, confirmed: true },
+        })
+      else await send({ type: 'set_budget', project: p.id, limit: cap })
+      update({ ...state })
+      notice(
+        stop ? '현재 판을 유지하고 실행을 중단했습니다.' : labels[next] + ' 모드 · 작품 한도를 저장했습니다.'
+      )
+      modal(null)
+    } catch (e) {
+      fail(errorText(e))
+    } finally {
+      lock(false)
+    }
   }
   return (
-    <Modal title="수동 실행과 작품 예산" close={() => modal(null)}>
-      <form className="modal-form" onSubmit={save}>
-        <div className="dialog-main">
-          <p className="note muted">
-            실행 전 직접 확인합니다. 이 한도는 작품의 생성 크레딧을 기록하며 외부 구독과 AI 대화 요금은
-            포함하지 않습니다.
-          </p>
+    <Modal title="실행 방식과 작품 예산" close={() => modal(null)} lock={busy}>
+      <form
+        className="modal-form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void apply()
+        }}
+      >
+        <div className="dialog-main spending">
           {!p ? (
             <p>작품을 먼저 선택하세요.</p>
           ) : (
             <>
               <h3>{titleOf(p)}</h3>
+              {stopped && (
+                <p role="alert" className="p-warn">
+                  {stopped}
+                </p>
+              )}
+              {active ? (
+                <div className="mode-options" role="group" aria-label="실행 방식">
+                  {(Object.keys(labels) as Budget['mode'][]).map((k) => (
+                    <button
+                      type="button"
+                      key={k}
+                      disabled={busy || !budget}
+                      data-mode={k}
+                      aria-pressed={mode === k}
+                      onClick={() => {
+                        choose(k)
+                        allow(false)
+                        fail('')
+                      }}
+                    >
+                      {labels[k]}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="note muted">작품을 열면 실행 방식을 선택할 수 있습니다.</p>
+              )}
+              <p className="note muted">
+                {mode === 'manual'
+                  ? '실행할 때마다 직접 확인합니다.'
+                  : mode === 'auto'
+                    ? '새 제작 지시의 견적을 한도 안에서 예약하고 실행합니다. 잔여액이 부족하면 중단합니다.'
+                    : '새 제작 지시를 추가 승인 없이 실행합니다. 한도가 없으면 잔액까지 과금될 수 있습니다. 재실행하거나 작품·대화·계정을 바꾸면 해제됩니다.'}
+              </p>
+              {mode !== 'manual' && (
+                <p className="note muted">
+                  공식 CLI가 연결돼 있으면 계정과 잔액을 조회합니다. 로그인 정보가 바뀌면 수동으로 돌아갑니다.
+                </p>
+              )}
               {budget && (
                 <dl className="amounts">
                   {[
                     ['사용', budget.spent],
                     ['예약', budget.reserved],
                     ['잔여', budget.remaining ?? '미설정'],
-                  ].map(([key, v]) => (
-                    <div key={key}>
-                      <dt>{key}</dt>
-                      <dd>{v}</dd>
+                  ].map(([label, n]) => (
+                    <div key={label}>
+                      <dt>{label}</dt>
+                      <dd>{n}</dd>
                     </div>
                   ))}
                 </dl>
               )}
               <label className="field">
-                크레딧 한도
+                작품 크레딧 한도
                 <input
+                  aria-label="작품 크레딧 한도"
                   inputMode="decimal"
+                  disabled={busy || !budget}
                   value={limit}
                   onChange={(e) => setLimit(e.target.value)}
-                  placeholder="미설정 · 소수 여섯 자리까지"
+                  placeholder={
+                    mode === 'auto' ? '사용액과 예약액보다 큰 한도 필수' : '미설정 · 소수 여섯 자리까지'
+                  }
                 />
               </label>
+              <p className="note muted">
+                웹의 생성과 결제는 항상 직접 누릅니다. 외부 구독, 웹 결제와 대화 요금은 이 한도에 포함되지
+                않습니다.
+              </p>
+              {elevated && (
+                <label className="mode-consent">
+                  <input type="checkbox" checked={consent} onChange={(e) => allow(e.target.checked)} />
+                  이번 세션에서 새 지시의 자동 과금에 동의합니다.
+                </label>
+              )}
             </>
           )}
-          {error && <p className="error note">{error}</p>}
+          {error && (
+            <p className="error note" role="alert">
+              {error}
+            </p>
+          )}
         </div>
         <div className="row dialog-footer">
-          <button type="button" className="btn" onClick={() => modal(null)}>
-            닫기
-          </button>
+          {budget && budget.mode !== 'manual' ? (
+            <button className="btn" type="button" disabled={busy} onClick={() => apply(true)}>
+              {stopped ? '현재 최선본으로 중단' : '중단하고 수동 전환'}
+            </button>
+          ) : (
+            <button className="btn" type="button" onClick={() => modal(null)}>
+              닫기
+            </button>
+          )}
           {p && (
-            <button className="btn primary btn--primary" disabled={!budget}>
-              한도 저장
+            <button
+              className={'btn ' + (elevated ? 'danger' : 'primary btn--primary')}
+              disabled={!budget || busy || (elevated && !consent) || (mode === 'auto' && !limit.trim())}
+            >
+              {stopped && mode === 'auto'
+                ? '한도 상향 후 계속'
+                : mode === 'manual'
+                  ? '한도 저장'
+                  : labels[mode] + ' 적용'}
             </button>
           )}
         </div>

@@ -7,6 +7,10 @@ const BAD: &str = "Dreamina의 공식 명령 응답을 확인할 수 없습니�
 const CHANGED_NODE:&str="원격 노드의 원문, 모델, 화면비 또는 수량이 다릅니다. 같은 설정으로 저장한 단일 노드를 선택하세요.";
 const OWNER: &str = "dreamina";
 fn call(p: &WorkspaceProfile, args: &[&str]) -> Res<Value> {
+    #[cfg(feature = "app-qa")]
+    if crate::qa::local_orders() {
+        return crate::qa::orders::official(args);
+    }
     let exe = addon_probe::executable(p, OWNER)
         .ok_or("Dreamina Canvas CLI를 설치하거나 설정에서 경로를 선택하세요.")?;
     let flags = [args, &["--non-interactive", "--format", "json"]].concat();
@@ -25,6 +29,61 @@ fn call(p: &WorkspaceProfile, args: &[&str]) -> Res<Value> {
         return Err(BAD.into());
     }
     Ok(v["data"].take())
+}
+// Keep an opaque fingerprint for the current process only. A named CLI
+// profile can be signed back in as a different account without changing its name.
+fn identity(auth: &Value, details: &Value) -> Res<String> {
+    let user = details["userId"].as_u64().filter(|v| *v != 0).ok_or(BAD)?;
+    if auth["loggedIn"] != true
+        || auth["profile"].as_str().is_none_or(str::is_empty)
+        || auth["expiresAt"].is_null()
+    {
+        return Err(BAD.into());
+    }
+    Ok(ws::sha(
+        json!([
+            auth["profile"],
+            auth["region"],
+            auth["environment"],
+            auth["expiresAt"],
+            user
+        ])
+        .to_string()
+        .as_bytes(),
+    ))
+}
+fn balance(details: &Value, ceiling: u64) -> Res<()> {
+    if ceiling == 0 {
+        return Ok(());
+    }
+    let mut known = false;
+    for available in [
+        &details["credits"]["available"],
+        &details["availableCredits"],
+    ] {
+        if available.is_null() {
+            continue;
+        }
+        if !credit_budget::covers(string(available)?, ceiling)? {
+            return Err("사용 가능한 크레딧이 견적보다 적습니다. 계정 잔액을 확인하세요.".into());
+        }
+        known = true;
+    }
+    if !known {
+        return Err("잔액을 확인할 수 없어 제출을 중단했습니다.".into());
+    }
+    Ok(())
+}
+fn wallet(p: &WorkspaceProfile) -> Res<(String, Value)> {
+    let auth = call(p, &["auth", "status"])?;
+    if auth["loggedIn"] != true {
+        return Err(BAD.into());
+    }
+    let details = call(p, &["auth", "account"])?;
+    Ok((identity(&auth, &details)?, details))
+}
+pub(super) fn account(p: &WorkspaceProfile) -> Option<String> {
+    wallet(p).ok().map(|x| x.0)
 }
 fn profile(p: &WorkspaceProfile) -> Res<(String, bool)> {
     let version = call(p, &["version"])?;
@@ -68,7 +127,7 @@ pub fn status(p: &WorkspaceProfile) -> Res<Value> {
         json!({"ready":true,"schema":2,"version":version,"images":images,"videos":videos,"models":(images.iter().chain(&videos).collect::<Vec<_>>())}),
     )
 }
-fn valid(remote: &str, node: &str) -> Res<()> {
+pub(super) fn valid(remote: &str, node: &str) -> Res<()> {
     if uuid::Uuid::parse_str(remote).is_err()
         || node.len() < 3
         || node.len() > 128
@@ -182,6 +241,9 @@ pub fn quote(
     remote: &str,
     node: &str,
 ) -> Res<Quote> {
+    if draft::is_web(&scene.shot) || scene.shot["branch"]["kind"] == "incremental_edit" {
+        return Err("이 판은 참조를 포함해 웹 브리지로 전달하세요.".into());
+    }
     let snapshot = show(p, remote, node)?;
     let target = &snapshot["nodes"][0]["node"];
     matches_shot(&scene.shot, target)?;
@@ -266,7 +328,13 @@ fn confirmation(mut v: Value, q: &Quote) -> Res<Zeroizing<String>> {
         _ => Err(BAD.into()),
     }
 }
-pub fn run(b: &Backend, p: &WorkspaceProfile, project: &str, request: Request) -> Res<Value> {
+pub fn run(
+    b: &Backend,
+    p: &WorkspaceProfile,
+    project: &str,
+    request: Request,
+    epoch: Option<&str>,
+) -> Res<Value> {
     let Request::Run {
         rev,
         version,
@@ -280,7 +348,9 @@ pub fn run(b: &Backend, p: &WorkspaceProfile, project: &str, request: Request) -
     else {
         return Err(INVALID.into());
     };
-    require_approval(approved)?;
+    if epoch.is_none() {
+        require_approval(approved)?
+    }
     let scene = b.production_scope(Some(&p.id), project, |db, w| {
         let scene = target_version(db, w, project, rev, &version, OWNER)?;
         w.receipt(
@@ -288,7 +358,7 @@ pub fn run(b: &Backend, p: &WorkspaceProfile, project: &str, request: Request) -
             &scene.check(w, project, Operation::Inspect, exceptions.clone())?,
         )?;
         let budget = credit_budget::view(db, project)?;
-        if ceiling > 0 && budget["limit"].is_null() {
+        if epoch.is_none() && ceiling > 0 && budget["limit"].is_null() {
             return Err("설정에서 작품 크레딧 한도를 정하세요.".into());
         }
         ensure_unique(db, project, &remote, &node)?;
@@ -297,6 +367,11 @@ pub fn run(b: &Backend, p: &WorkspaceProfile, project: &str, request: Request) -
     let q = quote(p, &scene, &version, &remote, &node)?;
     if q.hash != expected || q.credits != ceiling {
         return Err("견적이 바뀌었습니다. 재확인 후 승인하세요.".into());
+    }
+    if let Some(key) = epoch {
+        b.production_scope(Some(&p.id), project, |db, w| {
+            w.policy.quote(db, project, key, &q.subject, ceiling)
+        })?;
     }
     let submit = uid();
     let key = format!("dreamina/{submit}");
@@ -322,13 +397,23 @@ pub fn run(b: &Backend, p: &WorkspaceProfile, project: &str, request: Request) -
     if quote(p, &scene, &version, &remote, &node)?.hash != expected {
         return Err(CHANGED_NODE.into());
     }
+    let current = wallet(p).ok();
     b.production_scope(Some(&p.id),project,|db,w|{
+        if let Some(key)=epoch{
+            w.policy.account(current.as_ref().map(|c|c.0.as_str()))?;
+            w.policy.quote(db,project,key,&q.subject,ceiling)?;
+        }
+        let details=&current.as_ref().ok_or("잔액을 확인하지 못해 중지했습니다.")?.1;
+        if let Err(e)=balance(details,ceiling){
+            if let Some(key)=epoch{w.policy.halt(key,"크레딧 잔액을 확인한 뒤 실행 방식을 다시 정하세요.")}
+            return Err(e)
+        }
         credit_budget::reserve_with(db,project,OWNER,&expected,&cap,|tx|{
             ensure_unique(tx,project,&remote,&node)?;
             let scene=target_version(tx,w,project,rev,&version,OWNER)?;
             let check=scene.check(w,project,Operation::Inspect,exceptions)?;
-            w.submission(tx,check,approved,Some((OWNER,&expected,&cap)))?;
-            storage::cas(tx,project,&key,&json!({"remote":remote,"node":node,"version":version,"scene":scene.id,"request":expected,"submit":submit,"ceiling":ceiling}),0)?;
+            w.submission(tx,check,approved||epoch.is_some(),Some((OWNER,&expected,&cap)))?;
+            storage::cas(tx,project,&key,&json!({"remote":remote,"node":node,"version":version,"scene":scene.id,"image":!q.video,"request":expected,"submit":submit,"ceiling":ceiling}),0)?;
             Ok(())
         })
     })?;
@@ -410,12 +495,153 @@ pub fn recover(b: &Backend, p: &WorkspaceProfile, project: &str, submit: &str) -
             credit_budget::settle(db, project, OWNER, request, &n.to_string())
         })?;
     }
-    Ok(json!({"submit":submit,"state":state,"results":rows.len(),"settled":settled}))
+    let resource = settled.map(|_| &rows[0]["resourceId"]);
+    Ok(
+        json!({"submit":submit,"state":state,"results":rows.len(),"settled":settled,"image":data["image"],"resource":resource}),
+    )
+}
+
+// The public CLI supports downloads for successful image resources only.
+// Never use resource URLs, a browser's cookies or an account's local cache.
+fn downloaded(file: &Path, resource: &str, reply: &Value) -> Res<&'static str> {
+    if reply["resourceId"] != resource || Path::new(string(&reply["path"])?) != file {
+        return Err(BAD.into());
+    }
+    let mut f = knowledge::file(file)?;
+    let size = f.metadata().map_err(msg)?.len();
+    if !(32..=32 << 20).contains(&size)
+        || reply["size"] != size
+        || file_hash(file)? != reply["sha256"]
+    {
+        return Err(BAD.into());
+    }
+    let mut bytes = [0; 8];
+    f.read_exact(&mut bytes).map_err(msg)?;
+    if bytes == *b"\x89PNG\r\n\x1a\n" {
+        Ok("png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Ok("jpg")
+    } else {
+        Err("받은 시트가 PNG 또는 JPEG가 아닙니다.".into())
+    }
+}
+pub(super) fn collect(
+    b: &Backend,
+    app: &AppHandle,
+    p: &WorkspaceProfile,
+    project: &str,
+    result: &Value,
+    epoch: Option<&str>,
+) -> Res<Value> {
+    if result["settled"].is_null() || result["image"] != true {
+        return Err("정산이 확인된 이미지 결과만 수령할 수 있습니다.".into());
+    }
+    let submit = string(&result["submit"])?;
+    let resource = string(&result["resource"])?;
+    let key = format!("dreamina/{submit}");
+    let scope = Some(p.id.as_str());
+    let verify = |w: &Workspace| -> Res<()> {
+        if epoch.is_some_and(|key| !w.policy.same(key, project)) {
+            return Err(CHANGED.into());
+        }
+        Ok(())
+    };
+    let job = b.production_scope(scope, project, |db, w| {
+        verify(w)?;
+        storage::doc(db, project, &key)
+    })?;
+    let data = &job["value"];
+    let remote = string(&data["remote"])?;
+    let version = string(&data["version"])?;
+    if data["image"] != true || data["submit"] != submit {
+        return Err(BAD.into());
+    }
+    valid(remote, resource)?;
+    let base = format!("참조_Dreamina_{}", &ws::sha(submit.as_bytes())[..20]);
+    let existing=b.production_scope(scope,project,|db,w|{
+        let dir=asset_folder(p,w.project(project)?,"참조")?;
+        for ext in ["png","jpg"]{
+            let path=resolve(&dir,&format!("{base}.{ext}"))?;
+            let rel=knowledge::path_text(path.strip_prefix(&p.assets_root).map_err(|_|DENIED)?);
+            let prior:Option<String>=db.query_row("SELECT id FROM takes WHERE prompt_version_id=? AND adapter_kind='mcp_cli' AND file_rel_path=?",params![version,rel],|r|r.get(0)).optional().map_err(msg)?;
+            if let Some(id)=prior{
+                let take=takes::Take::get(db,w,project,&id)?;
+                take.verify()?;
+                return Ok(Some(json!({"id":id})))
+            }
+        }
+        Ok(None)
+    })?;
+    if let Some(take) = existing {
+        return Ok(take);
+    }
+    let temp = tempfile::Builder::new()
+        .prefix("ys-image-")
+        .tempdir()
+        .map_err(msg)?;
+    let path = temp.path().canonicalize().map_err(msg)?.join("result");
+    let response = call(
+        p,
+        &[
+            "resource",
+            "download",
+            resource,
+            "--project-id",
+            remote,
+            "--output",
+            path.to_str().ok_or(BAD)?,
+        ],
+    )?;
+    let ext = downloaded(&path, resource, &response)?;
+    let info = media::inspect(app, &path, ext)?;
+    if info.hash != response["sha256"] {
+        return Err(BAD.into());
+    }
+    b.production_scope(scope, project, |db, w| {
+        verify(w)?;
+        let dir = asset_folder(p, w.project(project)?, "참조")?;
+        let dest = resolve(&dir, &format!("{base}.{ext}"))?;
+        let rel = knowledge::path_text(dest.strip_prefix(&p.assets_root).map_err(|_| DENIED)?);
+        bridge::move_new(&path, &dest, &info.hash)?;
+        let saved = (|| {
+            w.count = asset_watcher::sync(db, &w.profile)?;
+            asset_watcher::enrich(db, &w.profile, &rel)?;
+            if draft::reference(db, &w.profile, &rel)?["hash"] != info.hash {
+                return Err(STALE.into());
+            }
+            takes::register(db, w, project, version, &rel, &info, "mcp_cli")
+        })();
+        if saved.is_err() {
+            bridge::move_new(&dest, &path, &info.hash)?;
+            w.count = asset_watcher::sync(db, &w.profile)?
+        }
+        saved
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn account_changes_and_insufficient_or_unknown_funds_stop_the_order() {
+        let auth = json!({"profile":"work","loggedIn":true,"expiresAt":"expiry"});
+        let a = json!({"userId":11,"credits":{"available":"3.5"}});
+        let b = json!({"userId":12,"availableCredits":"4"});
+        assert_ne!(identity(&auth, &a), identity(&auth, &b));
+        assert!(identity(&auth, &json!({})).is_err());
+        assert!(identity(&json!({"loggedIn":false}), &a).is_err());
+        assert!(balance(&a, 4).is_err());
+        assert!(balance(&a, 3).is_ok());
+        assert!(balance(&b, 4).is_ok());
+        assert!(balance(&json!({}), 1).is_err());
+        assert!(balance(
+            &json!({"availableCredits":"1","credits":{"available":"0.999999"}}),
+            1
+        )
+        .is_err());
+        assert!(balance(&json!({"availableCredits":"2e5"}), 1).is_err());
+        assert!(balance(&b, u64::MAX).is_err());
+    }
     #[test]
     fn no_ambiguous_or_increased_quote() {
         let mut q = json!({"items":[{"nodeId":"node_1","maxCredits":3}],"draftVersion":4,"totalMaxCredits":3});

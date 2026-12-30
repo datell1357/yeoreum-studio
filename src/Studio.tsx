@@ -7,6 +7,8 @@ import {
   ChevronDown,
   ChevronRight,
   Hand,
+  Zap,
+  ShieldAlert,
   MessageCircle,
   PanelLeft,
   PanelRight,
@@ -101,9 +103,9 @@ function Topbar({
             {!!i && <ChevronRight size={12} />}
             <button
               aria-current={i + 1 === phase ? 'step' : undefined}
-              disabled={i > 3}
+              disabled={i > 4}
               onClick={() => navigate((i + 1) as Phase)}
-              title={i > 3 ? name + ' · 후속 단계에서 제공' : name + ' ⌘' + (i + 1)}
+              title={i > 4 ? name + ' · 후속 단계에서 제공' : name + ' ⌘' + (i + 1)}
             >
               <span className="mono">0{i + 1}</span>
               <span>{name}</span>
@@ -112,9 +114,27 @@ function Topbar({
         ))}
       </nav>
       <div className="row top-actions">
-        <button className="mode" onClick={budget.open} title="수동 실행과 작품 예산">
-          <Hand size={15} />
-          수동{budget.value?.remaining != null && <span className="truncate">{budget.value.remaining}</span>}
+        <button
+          className="mode"
+          data-mode={budget.value?.mode ?? 'manual'}
+          onClick={budget.open}
+          title={budget.value?.stopped || '실행 모드와 작품 예산'}
+        >
+          {budget.value?.mode === 'unattended' ? (
+            <ShieldAlert size={15} />
+          ) : budget.value?.mode === 'auto' ? (
+            <Zap size={15} />
+          ) : (
+            <Hand size={15} />
+          )}
+          {budget.value?.stopped
+            ? '중단'
+            : budget.value?.mode === 'auto'
+              ? '자동'
+              : budget.value?.mode === 'unattended'
+                ? '무승인'
+                : '수동'}
+          {budget.value?.remaining != null && <span className="truncate">{budget.value.remaining}</span>}
         </button>
         <IconButton
           label={problem ? '위키와 규칙 확인 필요' : '위키와 규칙 확인'}
@@ -269,7 +289,18 @@ export default function Studio({
     return () => {
       live = false
     }
-  }, [send, active, state, fail])
+  }, [send, active, state, fail, dialog?.kind])
+  const seenStop = useRef('')
+  useEffect(() => {
+    const mark = budget?.stopped ? budget.epoch + ' ' + budget.stopped : ''
+    // Opening the budget manually can be what first reveals the stop.
+    // Consume that alert too, before the next balance request finishes.
+    if (mark && seenStop.current !== mark && dialog?.kind !== 'budget') {
+      if (dialog || document.querySelector('dialog[open]')) return
+      setDialog({ kind: 'budget' })
+    }
+    seenStop.current = mark
+  }, [budget, dialog])
   function guard(run: () => void) {
     if (block.current || flags.current.busy) {
       notice('진행 중인 작업을 먼저 마치세요.')
@@ -608,6 +639,7 @@ export default function Studio({
         Digit2: () => navigate(2),
         Digit3: () => navigate(3),
         Digit4: () => navigate(4),
+        Digit5: () => navigate(5),
         BracketLeft: toggleLeft,
         BracketRight: toggleRight,
       }
@@ -623,6 +655,8 @@ export default function Studio({
     <Workbench.Provider
       value={{
         state,
+        budget,
+        syncDocument: () => external(),
         send,
         active,
         selected,

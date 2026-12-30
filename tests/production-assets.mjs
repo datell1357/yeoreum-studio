@@ -12,7 +12,7 @@ import {
 } from 'node:fs'
 import { join, resolve } from 'node:path'
 const [run, task] = process.argv.slice(2)
-if (!/^P2-[A-Za-z0-9_-]{1,32}$/.test(run)) throw Error('검증 폴더 필요')
+if (!/^P[23]-[A-Za-z0-9_-]{1,32}$/.test(run)) throw Error('검증 폴더 필요')
 const base = resolve('_검수', '앱-' + run)
 if (!existsSync(join(base, 'create.json')) || realpathSync(base).normalize('NFC') !== base.normalize('NFC'))
   throw Error('검증 작업실 없음')

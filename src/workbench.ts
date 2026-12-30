@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react'
 import type {
   Studio,
+  Budget,
   Project,
   Editing,
   Asset,
@@ -21,6 +22,8 @@ export type Dialog =
   | { kind: 'budget' | 'profiles' | 'connect' | 'palette' | 'history' }
   | { kind: 'confirm'; title: string; note: string; action: string; run: () => void; destructive?: boolean }
 export type Toolset = {
+  budget: Budget | null
+  syncDocument: () => Promise<void>
   state: Studio
   send: Send
   titles: WikiTitle[]

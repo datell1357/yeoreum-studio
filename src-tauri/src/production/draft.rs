@@ -168,6 +168,19 @@ fn cut(c: &Value) -> Res<()> {
     }
     Ok(())
 }
+pub(super) fn is_seedance(model: &str) -> bool {
+    let name = knowledge::nfc(model)
+        .to_ascii_lowercase()
+        .replace([' ', '-', '_', '.'], "");
+    name.contains("seedance") || name.contains("시댄스") || name.contains("시드댄스")
+}
+pub(super) fn is_web(s: &Value) -> bool {
+    matches!(
+        s["platform"].as_str(),
+        Some("higgsfield" | "capcut" | "xbrush" | "gemini")
+    ) || (s["platform"] == "dreamina" && s["web"] == true)
+}
+
 fn validate(body: &Value) -> Res<()> {
     let blocks = items(&body["blocks"])?;
     if body["version"] != 1 || blocks.is_empty() || blocks.len() > 99 {
@@ -193,7 +206,16 @@ fn validate(body: &Value) -> Res<()> {
                 || !label(&s["title"])
                 || !label(&s["model"])
                 || !matches!(string(&s["aspect"])?, "16:9" | "9:16" | "1:1")
-                || !matches!(string(&s["platform"])?, "local" | "newtake" | "dreamina")
+                || !matches!(
+                    string(&s["platform"])?,
+                    "local"
+                        | "newtake"
+                        | "dreamina"
+                        | "higgsfield"
+                        | "capcut"
+                        | "xbrush"
+                        | "gemini"
+                )
                 || !matches!(string(&s["mode"])?, "raw" | "blocks")
                 || !s["originals"].as_object().is_some_and(|o| {
                     o.len() <= 128 && o.iter().all(|(k, v)| k.len() <= 550 && short(v, 1 << 20))
@@ -207,6 +229,19 @@ fn validate(body: &Value) -> Res<()> {
                 || raw(s)?.len() > 1 << 20
             {
                 return Err("씬 이름, 모델과 원문 길이를 확인하세요.".into());
+            }
+            let branch = &s["branch"];
+            if (!branch.is_null()
+                && (identity(&branch["take"]).is_err()
+                    || !digest(string(&branch["hash"])?)
+                    || !matches!(
+                        branch["kind"].as_str(),
+                        Some("fresh_root" | "incremental_edit" | "upscale_promote")
+                    )
+                    || branch.as_object().is_none_or(|b| b.len() != 3)))
+                || (!s["web"].is_null() && !s["web"].is_boolean())
+            {
+                return Err("원본 테이크와 실행 경로를 확인하세요.".into());
             }
             let mut refs = HashSet::new();
             if items(&s["refs"])?.len() > 24 || items(&s["cuts"])?.len() > 120 {
@@ -497,6 +532,10 @@ impl Scene {
         if gap > 0. {
             silence.push(gap)
         }
+        let promoted = s["branch"]["kind"] == "upscale_promote";
+        if promoted && is_seedance(string(&s["model"])?) {
+            return Err("이 모델은 480p 초안만 지원합니다.".into());
+        }
         let local = s["platform"] == "local";
         let input = gate::Input {
             step: 4,
@@ -510,6 +549,8 @@ impl Scene {
             },
             adapter: if local {
                 "local_comfyui".into()
+            } else if is_web(s) {
+                "web_bridge".into()
             } else {
                 "mcp_cli".into()
             },
@@ -521,7 +562,7 @@ impl Scene {
                 .iter()
                 .filter_map(|r| r["rel"].as_str().map(String::from))
                 .collect(),
-            options: json!({"aspect":s["aspect"],"resolution":480,"draft":true,"fps":24,"segment_duration_sec":frames(s)? as f64/24.,"refs":refs,"stage":self.stamp}),
+            options: json!({"aspect":s["aspect"],"resolution":if promoted {1080}else{480},"draft":!promoted,"fps":24,"segment_duration_sec":frames(s)? as f64/24.,"refs":refs,"stage":self.stamp,"lineage":s["branch"]}),
             ..Default::default()
         };
         Ok(Check {
@@ -537,6 +578,13 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn draft_only_model_names() {
+        for name in ["Seedance 2.5", "SEED-ANCE 2", "시댄스 2.6", "시드 댄스"] {
+            assert!(super::is_seedance(name));
+        }
+        assert!(!super::is_seedance("일반 영상"));
+    }
     #[test]
     fn same_size_replacement_invalidates_approval_even_before_a_rescan() {
         let tmp = tempfile::Builder::new()

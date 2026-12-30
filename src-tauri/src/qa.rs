@@ -21,6 +21,11 @@ pub fn background_context(mut context: tauri::Context<tauri::Wry>) -> tauri::Con
     }
     context
 }
+#[path = "qa_orders.rs"]
+pub mod orders;
+pub fn local_orders() -> bool {
+    case() == "orders"
+}
 fn case() -> String {
     env::var("STUDIO_QA_CASE").unwrap_or_default()
 }
@@ -49,6 +54,13 @@ pub fn folder() -> io::Result<PathBuf> {
                 | "ratios"
                 | "chat"
                 | "faults"
+                | "bridge"
+                | "review"
+                | "reviewrestart"
+                | "modes"
+                | "disarmed"
+                | "orders"
+                | "recheck"
         )
     {
         return Err(io::Error::other("검증 실행 이름을 확인하세요."));
@@ -115,9 +127,10 @@ pub fn page(web: &Webview<tauri::Wry>, event: &PageLoadPayload<'_>) {
         handle.exit(2);
     });
     let script = format!(
-        "window.__studioCase={};\n{}\n{}",
+        "window.__studioCase={};\n{}\n{}\n{}",
         json!(case()),
         include_str!("../../tests/production-qa.js"),
+        include_str!("../../tests/review-qa.js"),
         include_str!("../../tests/desktop-qa.js")
     );
     if let Err(e) = web.eval(script) {
@@ -138,6 +151,81 @@ pub async fn verify(window: WebviewWindow, op: String, value: Value) -> Res<Valu
         return Err("검증 창이 아닙니다.".into());
     }
     match op.as_str() {
+        "pair" if case() == "bridge" => {
+            use std::io::Write;
+            use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+            let code = value.as_str().ok_or("연결 코드 없음")?;
+            if !regex::Regex::new(r"^\d{4,5}\.[0-9a-f]{32}$")
+                .unwrap()
+                .is_match(code)
+            {
+                return Err("연결 값 오류".into());
+            }
+            let path = root.join("pair.fifo");
+            if !path
+                .symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_fifo())
+            {
+                return Err("전용 파이프가 필요합니다.".into());
+            }
+            let mut pipe = fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(path)
+                .map_err(msg)?;
+            if !pipe.metadata().is_ok_and(|m| m.file_type().is_fifo()) {
+                return Err("검증 파이프 오류".into());
+            }
+            writeln!(&mut pipe, "{code}").map_err(msg)?;
+        }
+        "integrity" if local_orders() => {
+            let backend = window.state::<Backend>();
+            let mut s = backend.lock()?;
+            let id = s
+                .workspace
+                .as_ref()
+                .ok_or("알 수 없는 작업실")?
+                .profile
+                .id
+                .clone();
+            let (db, w) = s.active(Some(&id))?;
+            let project = w.profile.prefs.project.clone().ok_or("작품 선택 필요")?;
+            return crate::production::integrity(
+                db,
+                w,
+                &project,
+                value.as_str().ok_or("테이크 필요")?,
+            );
+        }
+        "order_fixture" if local_orders() => return orders::fixture(&value),
+        "local_ledger" if case() == "modes" => {
+            use crate::credit_budget as ledger;
+            let backend = window.state::<Backend>();
+            let mut s = backend.lock()?;
+            let id = s
+                .workspace
+                .as_ref()
+                .ok_or("알 수 없는 작업실")?
+                .profile
+                .id
+                .clone();
+            let (db, w) = s.active(Some(&id))?;
+            let project = w.profile.prefs.project.clone().ok_or("작품 선택 필요")?;
+            if w.policy.view(db, &project)?["mode"] != "auto" {
+                return Err("자동 한도 미설정".into());
+            }
+            let key = "qa-first";
+            let owner = "qa-local";
+            match value.as_str() {
+                Some("reserve") => ledger::reserve_with(db, &project, owner, key, "6", |_| Ok(()))?,
+                Some("excess") => {
+                    ledger::reserve_with(db, &project, owner, "qa-second", "1", |_| Ok(()))?
+                }
+                Some("settle") => ledger::settle(db, &project, owner, key, "6")?,
+                _ => return Err("격리 시험 범위를 확인하세요.".into()),
+            }
+            return ledger::view(db, &project);
+        }
         "quick" if case() == "chat" => {
             if value == "open" {
                 crate::quick_chat::toggle(window.app_handle());

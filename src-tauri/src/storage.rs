@@ -40,6 +40,11 @@ pub fn open(path: &Path) -> Res<Connection> {
         1 => {}
         _ => return Err("이 작업 공간은 더 최신 버전에서 만들었습니다.".into()),
     }
+    let release_guard:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='locked_take_contents')",[],|r|r.get(0)).map_err(msg)?;
+    if !release_guard {
+        tx.execute_batch(include_str!("../migrations/take_lock.sql"))
+            .map_err(msg)?;
+    }
     tx.commit().map_err(msg)?;
     Ok(db)
 }
@@ -102,7 +107,7 @@ pub fn audit(
         "sheet_approved" => (2, "human"),
         "previs_staged" => (3, "human"),
         "prompt_versioned" | "take_generated" => (4, "agent_assisted"),
-        "take_reviewed" | "take_locked" => (5, "human"),
+        "take_reviewed" | "take_locked" | "feedback_approved" => (5, "human"),
         "timeline_exported" => (6, "human"),
         _ => return Err("허용되지 않은 기록입니다.".into()),
     };

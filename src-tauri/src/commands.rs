@@ -158,6 +158,9 @@ impl Backend {
         match request.action {
             Production { project, task } => self.production(app, owner, profile, &project, *task),
             Stop => {
+                if let Some(w) = self.lock()?.workspace.as_mut() {
+                    w.disarm()
+                }
                 self.turns.stop(owner);
                 Ok(Value::Null)
             }
@@ -272,6 +275,7 @@ impl Backend {
                 self.turns.stop(owner);
                 let mut s = self.lock()?;
                 let (db, w) = s.active(profile)?;
+                w.disarm();
                 if let Some(path) = path {
                     w.profile.prefs.bins.insert(id, path);
                 } else {
@@ -282,7 +286,12 @@ impl Backend {
                 s.snapshot()
             }
             Key { provider, remove } => {
-                let id = self.lock()?.active(profile)?.1.profile.id.clone();
+                let id = {
+                    let mut s = self.lock()?;
+                    let w = s.active(profile)?.1;
+                    w.disarm();
+                    w.profile.id.clone()
+                };
                 self.turns.stop(owner);
                 Ok(json!(api::edit_key(app, &id, &provider, remove)?))
             }
@@ -418,15 +427,17 @@ impl Backend {
             }
             Budget { project } => {
                 w.project(&project)?;
-                credit_budget::view(db, &project)
+                w.policy.view(db, &project)
             }
             SetBudget { project, limit } => {
                 w.project(&project)?;
+                w.disarm();
                 credit_budget::set_limit(db, &project, limit.as_deref())
             }
             Provider { provider, model } => {
                 agents::validate(&provider, &model)?;
                 self.turns.stop(owner);
+                w.disarm();
                 w.profile.prefs.provider = Some(provider);
                 w.profile.prefs.model = Some(model);
                 w.invalidate();
@@ -442,7 +453,16 @@ impl Backend {
                 if !body.is_array() || body.to_string().len() > 4 * 1024 * 1024 {
                     return Err("대화 저장 범위를 초과했습니다.".into());
                 }
-                Ok(json!(storage::cas(db, &project, "chat", &body, rev)?))
+                let previous = storage::doc(db, &project, "chat")?;
+                let same = previous["value"]
+                    .as_array()
+                    .and_then(|xs| xs.last())
+                    .is_none_or(|last| body.as_array().is_some_and(|xs| xs.contains(last)));
+                let result = storage::cas(db, &project, "chat", &body, rev)?;
+                if !same || body.as_array().is_some_and(Vec::is_empty) {
+                    w.disarm();
+                }
+                Ok(json!(result))
             }
             _ => Err(DENIED.into()),
         }

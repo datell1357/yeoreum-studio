@@ -39,7 +39,7 @@ fn png(text: &str, width: u32, height: u32) -> Res<Vec<u8>> {
     }
     Ok(data)
 }
-fn command(app: &AppHandle, bin: &str, dir: &Path) -> Res<Command> {
+pub(super) fn command(app: &AppHandle, bin: &str, dir: &Path) -> Res<Command> {
     let path = app
         .path()
         .resource_dir()
