@@ -17,7 +17,17 @@ export type Source = {
   proof: string
   speech?: Speech | null
 }
-export type Catalog = { list: Source[]; invalid: number; voice: { installed: boolean; model: string | null } }
+export type MissingFootage = Pick<Source, 'id' | 'first' | 'frames' | 'proof'> & {
+  name: string
+  hash: string
+  linkRev: number
+}
+export type Catalog = {
+  list: Source[]
+  invalid: number
+  missing: MissingFootage[]
+  voice: { installed: boolean; model: string | null }
+}
 export type Sound = { rel: string; hash: string }
 export type Patch = { start: number; end: number; word: string; reading: string; sound: Sound | null }
 export type Cue = { lang: 'ko' | 'en' | 'ja'; start: number; end: number; text: string }

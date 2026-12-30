@@ -46,6 +46,7 @@ import { AssemblyPanel, type Panel } from './AssemblyPanel'
 import { revisionFrame } from './revision'
 import { Picture, Tracks, RenderedStill } from './Tracks'
 import { CameraSource } from './CameraSource'
+import { CameraRelink } from './CameraRelink'
 import './assembly.css'
 
 const references = (s: Source) =>
@@ -99,12 +100,22 @@ export default function Assembly() {
   const sources = useMemo(() => new Map(catalog?.list.map((s) => [s.id, s])), [catalog])
   const source = hit && sources.get(hit.clip.take)
   const selected = sources.get(chosen) ?? catalog?.list.find(playable)
-  const outside =
-    catalog &&
-    [...assembly.clips, ...(assembly.overlays ?? [])].some((c) => {
-      const s = sources.get(c.take)
-      return !s || c.start < s.first || c.end > s.frames
-    })
+  const { missing, offline, rangeError } = useMemo(() => {
+    const missing = catalog?.missing ?? []
+    const missingIds = new Set(missing.map((s) => s.id))
+    const offline = new Set<string>()
+    let rangeError = false
+    if (catalog) {
+      for (const c of [...assembly.clips, ...(assembly.overlays ?? [])]) {
+        const s = sources.get(c.take)
+        if (missingIds.has(c.take)) offline.add(c.take)
+        else if (!s || c.start < s.first || c.end > s.frames) rangeError = true
+      }
+    }
+    return { missing, offline, rangeError }
+  }, [assembly, catalog, sources])
+  const invalid = (catalog?.invalid ?? 0) - missing.length
+  const outside = offline.size > 0 || rangeError
   const movie = outside || mode === 'source' ? undefined : delivery[mode]
   const url = movie
     ? 'studio-video://localhost/' + state.profile.id + '/' + active!.id + '/' + mode + '/' + movie.hash
@@ -125,7 +136,7 @@ export default function Assembly() {
     return () => {
       current = false
     }
-  }, [query, attempt, prefs.whisper_model, prefs.bins.whisper])
+  }, [query, attempt, state.revision, prefs.whisper_model, prefs.bins.whisper])
   useEffect(() => {
     setPlayError('')
     setPlaying(false)
@@ -150,6 +161,13 @@ export default function Assembly() {
     auto.current = false
     video.current?.pause()
     setPlaying(false)
+  }
+  async function linked() {
+    setDelivery({})
+    setPlayError('')
+    refresh((n) => n + 1)
+    notice('촬영 원본을 다시 연결했습니다.')
+    setDelivery(await runTimeline<Delivery>(query, 'latest'))
   }
   function seek(n: number) {
     pause()
@@ -185,7 +203,9 @@ export default function Assembly() {
         e.ctrlKey ||
         e.altKey ||
         e.isComposing ||
-        (e.code === 'Space' && e.target instanceof Element && e.target.closest('.revision-plan button')) ||
+        (e.code === 'Space' &&
+          e.target instanceof Element &&
+          e.target.closest('.revision-plan button, [data-relink]')) ||
         document.querySelector('dialog[open]') ||
         (e.target instanceof Element && e.target.closest('textarea,input,select,[contenteditable=true]'))
       )
@@ -306,7 +326,11 @@ export default function Assembly() {
   function produce(key: Product, autoplay = false) {
     if (!frames || busy) return
     pause()
-    if (outside) {
+    if (offline.size) {
+      notice('누락된 촬영 원본을 먼저 다시 연결하세요.', true)
+      return
+    }
+    if (rangeError) {
       problem('원본이나 확인 범위를 벗어난 컷이 있습니다. 05에서 확인하거나 06에서 구간을 줄이세요.')
       return
     }
@@ -424,12 +448,15 @@ export default function Assembly() {
           </button>
         )}
       </div>
-      {failure || outside || catalog?.invalid || catalog?.list.some((v) => !playable(v)) ? (
+      {missing.length > 0 && (
+        <CameraRelink missing={missing} current={hit?.clip.take} pause={pause} linked={linked} />
+      )}
+      {failure || rangeError || invalid || catalog?.list.some((v) => !playable(v)) ? (
         <div className="assembly-alert" role="alert">
           {failure ||
-            (outside && '확인 범위를 벗어난 영상입니다. 05에서 확인하거나 원본 트림을 줄여 주세요.') ||
-            (catalog?.invalid
-              ? '원본이나 판정 기록을 확인할 수 없는 테이크 ' + catalog.invalid + '개를 제외했습니다.'
+            (rangeError && '확인 범위를 벗어난 영상입니다. 05에서 확인하거나 원본 트림을 줄여 주세요.') ||
+            (invalid
+              ? '원본이나 판정 기록을 확인할 수 없는 테이크 ' + invalid + '개를 제외했습니다.'
               : '참조 12프레임 뒤에 영상이 없는 테이크를 제외했습니다.')}
           {failure && (
             <IconButton label="알림 닫기" onClick={() => (catalog ? problem('') : refresh((v) => v + 1))}>
@@ -545,6 +572,10 @@ export default function Assembly() {
                       )
                     }}
                   />
+                ) : offline.has(hit.clip.take) ? (
+                  <span className="big-picture">
+                    <span>촬영 원본 누락</span>
+                  </span>
                 ) : (
                   <Picture id={hit.clip.take} index={hit.source} />
                 )}
@@ -632,6 +663,7 @@ export default function Assembly() {
             </button>
           </div>
           <Tracks
+            key={[...offline].join('/')}
             entries={entries}
             frames={frames}
             sources={sources}

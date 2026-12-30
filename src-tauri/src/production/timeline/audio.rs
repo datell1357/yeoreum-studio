@@ -206,6 +206,17 @@ fn fades(data: &mut [i16], in_frames: u32, out_frames: u32) {
         }
     }
 }
+fn write_samples(to: &mut impl std::io::Write, samples: &[i16]) -> Res<()> {
+    let mut buf = [0u8; 16 * 1024];
+    for part in samples.chunks(buf.len() / 2) {
+        for (bytes, sample) in buf.as_chunks_mut::<2>().0.iter_mut().zip(part) {
+            *bytes = sample.to_le_bytes();
+        }
+        to.write_all(&buf[..part.len() * 2]).map_err(msg)?;
+    }
+    Ok(())
+}
+
 pub(super) fn mix(ctx: &Job, plan: &Plan, dest: &Path) -> Res<Vec<f64>> {
     let raw = ctx.dir.join("mix.pcm");
     let mut file = std::io::BufWriter::new(std::fs::File::create_new(&raw).map_err(msg)?);
@@ -221,8 +232,12 @@ pub(super) fn mix(ctx: &Job, plan: &Plan, dest: &Path) -> Res<Vec<f64>> {
                 previous = Some((key, original(ctx, source, c.start, c.end)?));
             }
             if let Some((_, data)) = &previous {
-                for (to, &v) in mix.iter_mut().zip(data) {
-                    *to = sum(v, c.volume, 0, 0)
+                if c.volume == 100 {
+                    mix.copy_from_slice(data);
+                } else {
+                    for (to, &v) in mix.iter_mut().zip(data) {
+                        *to = sum(v, c.volume, 0, 0)
+                    }
                 }
             }
         }
@@ -241,9 +256,7 @@ pub(super) fn mix(ctx: &Job, plan: &Plan, dest: &Path) -> Res<Vec<f64>> {
         }
         fades(&mut mix, c.audio_in, c.audio_out);
         meter.append(&mix);
-        for v in mix {
-            file.write_all(&v.to_le_bytes()).map_err(msg)?
-        }
+        write_samples(&mut file, &mix)?;
     }
     file.flush().map_err(msg)?;
     meter.flush();
@@ -273,6 +286,18 @@ pub(super) fn mix(ctx: &Job, plan: &Plan, dest: &Path) -> Res<Vec<f64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pcm_block_boundary_preserves_signed_samples() {
+        let data = [i16::MIN, 9, -1, i16::MAX, 0].repeat(4001);
+        let mut out = vec![];
+        write_samples(&mut out, &data).unwrap();
+        assert_eq!(
+            out,
+            data.into_iter()
+                .flat_map(i16::to_le_bytes)
+                .collect::<Vec<_>>()
+        );
+    }
     #[test]
     fn stereo_fades() {
         let mut v = vec![30000i16; samples(3)];

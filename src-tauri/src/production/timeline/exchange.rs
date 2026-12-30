@@ -29,6 +29,20 @@ fn url(path: &Path) -> Res<String> {
         .map(|u| u.to_string())
         .map_err(|_| DENIED.into())
 }
+// The exchange directory lives two levels below the episode. Only the references
+// change. The edit and source timing are shared with the local-path document.
+fn relative(source: &Path, root: &Path) -> Res<String> {
+    let suffix = source.strip_prefix(root).map_err(|_| DENIED)?;
+    if suffix.as_os_str().is_empty()
+        || suffix
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(DENIED.into());
+    }
+    let path = reqwest::Url::from_file_path(Path::new("/").join(suffix)).map_err(|_| DENIED)?;
+    Ok(format!("../..{}", path.path()))
+}
 fn at(frames: u32) -> String {
     if frames == 0 {
         "0s".into()
@@ -107,11 +121,23 @@ pub(super) fn write(plan: &Plan, out: &Path, dest: &Path) -> Res<Value> {
         escape(&plan.title)
     );
     let sound = clip("편집음성", &audio, 0, duration, duration, json!({}));
-    let otio = json!({"OTIO_SCHEMA":"Timeline.1","name":plan.title,"metadata":{"studio":{"width":w,"height":h}},
+    let mut otio = json!({"OTIO_SCHEMA":"Timeline.1","name":plan.title,"metadata":{"studio":{"width":w,"height":h}},
         "global_start_time":time(0),"tracks":{"OTIO_SCHEMA":"Stack.1","metadata":{},"name":"tracks","source_range":null,
         "effects":[],"markers":[],"enabled":true,"children":[track("영상","Video",video),track("편집음성","Audio",vec![sound])] }});
     write_new(
         &out.join("편집.otio"),
+        &serde_json::to_vec_pretty(&otio).map_err(msg)?,
+    )?;
+    let tracks = &mut otio["tracks"]["children"];
+    for (index, c) in plan.edit.clips.iter().enumerate() {
+        let path = &plan.sources[&c.take].take.path;
+        tracks[0]["children"][index]["media_references"]["DEFAULT_MEDIA"]["target_url"] =
+            json!(relative(path, &plan.root)?);
+    }
+    tracks[1]["children"][0]["media_references"]["DEFAULT_MEDIA"]["target_url"] =
+        json!(url(&Path::new("/").join(SOUND))?.trim_start_matches("file:///"));
+    write_new(
+        &out.join("이동용.otio"),
         &serde_json::to_vec_pretty(&otio).map_err(msg)?,
     )?;
     write_new(&out.join("편집.fcpxml"), xml.as_bytes())?;
@@ -125,12 +151,28 @@ pub(super) fn write(plan: &Plan, out: &Path, dest: &Path) -> Res<Value> {
     {
         write_new(&out.join("상세편집.json"),&serde_json::to_vec_pretty(&json!({"fps":24,"edit":plan.edit,"sources":plan.provenance(),"notice":"외부 편집본은 원본 컷과 혼합 음향입니다. 영상 효과와 겹침은 이 파일, 자막은 SRT를 참조하세요."})).map_err(msg)?)?;
     }
-    Ok(json!({"xml":"편집.fcpxml","sound":SOUND,"width":w,"height":h,"fps":24}))
+    Ok(
+        json!({"portable":"이동용.otio","xml":"편집.fcpxml","sound":SOUND,"width":w,"height":h,"fps":24}),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn relative_path_tracks_the_moved_episode() {
+        let root = Path::new("/before/work");
+        let name = "03_테이크/바다 #2 & 50%.mp4";
+        let rel = relative(&root.join(name), root).unwrap();
+        assert!(rel.starts_with("../../") && rel.contains("%23") && !rel.contains("before"));
+        let base = reqwest::Url::parse("file:///after/new/edit/output/").unwrap();
+        assert_eq!(
+            base.join(&rel).unwrap().to_file_path().unwrap(),
+            Path::new("/after/new").join(name)
+        );
+        assert!(relative(Path::new("/other/source.mp4"), root).is_err());
+        assert!(relative(&root.join("../other/source.mp4"), root).is_err());
+    }
     #[test]
     fn file_locations_and_xml_names_are_separate() {
         let name = "컷 #1 & <바다> '바람' \"봄\"";

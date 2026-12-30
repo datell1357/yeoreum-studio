@@ -1732,6 +1732,38 @@ window.timelineTest = async function ({
     trace.unique = await output(await setEdit(board, many))
     assert(trace.unique.reusedParts === 0 && trace.unique.frames === 117, '서로 다른 9개 부분 재사용 방지')
   }
+  if (scenario.startsWith('editbench')) {
+    return window.benchmarkTest({
+      panel,
+      input,
+      press,
+      saveUi: save,
+      scenario,
+      trace,
+      assert,
+      until,
+      refuse,
+      load,
+      go,
+      cut,
+      schedule,
+      agenda,
+      matchingBoard,
+      baseClip,
+      setEdit,
+      overlay,
+      output,
+      size,
+      snap,
+      click,
+      write,
+      $,
+      all,
+      wait,
+      fit,
+      idle,
+    })
+  }
   await {
     editfx,
     editstart,

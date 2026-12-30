@@ -1,7 +1,7 @@
 //! Directly confirmed camera media. No generated version, review or lock is manufactured.
 use super::*;
 const USED: &str = "이미 테이크로 등록된 영상입니다. 05에서 범위를 확인하세요.";
-fn unused(db: &Connection, project: &str, rel: &str, hash: &str) -> Res<()> {
+pub(super) fn unused(db: &Connection, project: &str, rel: &str, hash: &str) -> Res<()> {
     let found:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM takes t JOIN scenes s ON s.id=t.scene_id JOIN blocks b ON b.id=s.block_id WHERE t.file_sha256=? OR (b.project_id=? AND t.file_rel_path=?))", params![hash,project,rel],|r|r.get(0)).map_err(msg)?;
     if found {
         return Err(USED.into());
@@ -15,7 +15,12 @@ pub(super) fn ids(db: &Connection, project: &str) -> Res<Vec<String>> {
         .map_err(msg)?;
     rows.collect::<Result<_, _>>().map_err(msg)
 }
-fn path(db: &Connection, w: &Workspace, project: &str, name: &str) -> Res<(String, PathBuf)> {
+pub(super) fn path(
+    db: &Connection,
+    w: &Workspace,
+    project: &str,
+    name: &str,
+) -> Res<(String, PathBuf)> {
     if !knowledge::valid_part(name) || !name.to_lowercase().ends_with(".mp4") {
         return Err(DENIED.into());
     }
@@ -29,6 +34,34 @@ pub(super) fn source(
     project: &str,
     id: &str,
 ) -> Res<Option<plan::Source>> {
+    let Some((source, _)) = registered(db, w, project, id)? else {
+        return Ok(None);
+    };
+    player::verified(&source.take.path, &source.take.hash)?;
+    Ok(Some(source))
+}
+
+pub(super) fn missing(
+    db: &Connection,
+    w: &Workspace,
+    project: &str,
+    id: &str,
+) -> Res<(plan::Source, i64)> {
+    let (source, rev) = registered(db, w, project, id)?.ok_or(CHANGED)?;
+    match fs::symlink_metadata(&source.take.path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((source, rev)),
+        Ok(_) => Err("기존 위치에 파일이 있습니다. 누락된 원본만 다시 연결할 수 있습니다.".into()),
+        Err(_) => Err(DENIED.into()),
+    }
+}
+
+// Read the approval without opening the media. Only source() returns playable footage.
+fn registered(
+    db: &Connection,
+    w: &Workspace,
+    project: &str,
+    id: &str,
+) -> Res<Option<(plan::Source, i64)>> {
     if uuid::Uuid::parse_str(id).is_err() {
         return Err(DENIED.into());
     }
@@ -46,11 +79,13 @@ pub(super) fn source(
     if !confirmed {
         return Err(CHANGED.into());
     }
-    let name = string(&data["name"])?;
     let hash = string(&data["hash"])?;
-    let (rel, path) = path(db, w, project, name)?;
+    if !digest(hash) {
+        return Err(CHANGED.into());
+    }
+    let (name, link_rev) = relink::location(db, project, id, &proof, string(&data["name"])?)?;
+    let (rel, path) = path(db, w, project, &name)?;
     unused(db, project, &rel, hash)?;
-    player::verified(&path, hash)?;
     let number = |key: &str| {
         data[key]
             .as_u64()
@@ -62,7 +97,7 @@ pub(super) fn source(
     if first >= frames || frames > number("frames")? || frames > 14400 {
         return Err(CHANGED.into());
     }
-    Ok(Some(plan::Source {
+    let source = plan::Source {
         take: takes::Take {
             id: id.into(),
             scene: id.into(),
@@ -79,7 +114,7 @@ pub(super) fn source(
         },
         model: "촬영 원본".into(),
         platform: "로컬".into(),
-        label: name.into(),
+        label: name,
         first,
         frames,
         width: number("width")?,
@@ -88,7 +123,8 @@ pub(super) fn source(
         version_no: 0,
         adapter: "camera".into(),
         proof,
-    }))
+    };
+    Ok(Some((source, link_rev)))
 }
 impl Backend {
     pub(super) fn camera(

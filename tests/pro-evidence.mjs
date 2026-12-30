@@ -1,11 +1,11 @@
 // Read-only QA. Decode with system tools independently of the app and its bundled encoder.
 import { execFileSync } from 'node:child_process'
-import { readFileSync, statSync, realpathSync } from 'node:fs'
+import { readFileSync, statSync, realpathSync, mkdtempSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 const [run, scenario] = process.argv.slice(2)
-assert.match(run, /^P3-s5[a-z0-9]+$/)
+assert.match(run, /^P3-s[57][a-z0-9]+$/)
 assert.match(scenario, /^edit[a-z]+$/)
 const root = realpathSync('_검수')
 const dir = realpathSync(join(root, '앱-' + run))
@@ -142,12 +142,18 @@ function rms(buf, start, end) {
 function srt(key) {
   return file(from(key, '자막.ko.srt'))
 }
-if (scenario === 'editlong' || scenario === 'editscale') {
+if (['editlong', 'editscale', 'editbenchlong'].includes(scenario)) {
+  const benchmark = scenario === 'editbenchlong'
   verify('long', 43200)
   const distinct = scenario === 'editscale'
-  if (!distinct) verify('multi', 3168)
+  if (!distinct && !benchmark) verify('multi', 3168)
   const r = report('editload')
-  out.load = { checks: r.checks.length, saveMs: t.saveMs, openMs: r.openMs, seekMs: r.seekMs }
+  out.load = {
+    checks: r.checks.length,
+    saveMs: benchmark ? report('editbenchsize').saves[0].ms : t.saveMs,
+    openMs: r.openMs,
+    seekMs: r.seekMs,
+  }
   if (distinct) {
     assert.equal(t.long.reusedParts, 0)
     assert.equal(
@@ -189,7 +195,7 @@ if (scenario === 'editlong' || scenario === 'editscale') {
       strongestOutside: Math.max(...strengths.filter((x, i) => i % 144 < 60 || i % 144 >= 80)),
     }
     assert.deepEqual(lit, target)
-  } else {
+  } else if (!benchmark) {
     const titles = seq(22)
       .map((i) => cue(i + 1, i * 144 + 60, i * 144 + 80, '한 구절만 ' + (i + 1)))
       .join('')
@@ -463,5 +469,270 @@ if (scenario === 'editstart') {
   const lit = signal.flatMap((n, i) => (n > 50 ? [i] : []))
   out.lit = lit
   assert.deepEqual(lit, seq(24, 19))
+}
+function decodeAlso(p) {
+  const samples = pcm(p)
+  const temp = mkdtempSync(join(root, '7단계', '독립검사', '대조-'))
+  const copy = join(temp, 'decoded.pcm')
+  raw('src-tauri/media/ffmpeg', [
+    '-v',
+    'error',
+    '-nostdin',
+    '-n',
+    '-threads',
+    '1',
+    '-i',
+    p,
+    '-vn',
+    '-ar',
+    '48000',
+    '-ac',
+    '2',
+    '-f',
+    's16le',
+    copy,
+  ])
+  const b = readFileSync(copy)
+  assert.equal(samples.length, b.length)
+  let peak = 0,
+    changed = 0
+  for (let i = 0; i < b.length; i += 2) {
+    const d = Math.abs(samples.readInt16LE(i) - b.readInt16LE(i))
+    if (d) changed++
+    peak = Math.max(peak, d)
+  }
+  assert(peak <= 1)
+  out.decoders = { samples: b.length / 2, peak, changed, pcm: hash(b), external: hash(samples) }
+  return b
+}
+function streams(p) {
+  return ff(p, '-map', '0:v:0', '-map', '0:a:0', '-f', 'streamhash', '-hash', 'sha256')
+    .toString()
+    .split('\n')
+    .filter((x) => /^[01],/.test(x))
+}
+function bits(a, b, from, to) {
+  return a.subarray(from * 8000, to * 8000).equals(b.subarray(from * 8000, to * 8000))
+}
+function changed(a, b, first, last) {
+  const frames = a.flatMap((p, i) => {
+    let n = 0
+    for (let j = first; j < last; j += 3) if (Math.abs(p[j] - b[i][j]) >= 54) n++
+    return n > 25 ? [i] : []
+  })
+  return frames
+}
+if (scenario === 'editbenchsame') {
+  const before = report('editbenchchange')
+  const later = report('editbenchreopen')
+  Object.assign(t, {
+    original: before.original,
+    fixed: later.fixed,
+    restored: later.restored,
+    mix: later.mix,
+  })
+  for (const key of ['prior', 'upgrade', 'plain', 'captioned', 'original', 'fixed', 'restored'])
+    verify(key, 164)
+  for (const [x, y] of [
+    ['prior', 'upgrade'],
+    ['original', 'restored'],
+  ]) {
+    const a = streams(path(x)),
+      b = streams(path(y))
+    assert.equal(a.length, 2)
+    assert.equal(b.length, 2)
+    assert.equal(a[1], b[1])
+    // Keep exact decoded equality as a separate result, including lossy re-encodes.
+    const same = a[0] === b[0]
+    out[y + 'Equality'] = { video: same, audio: true, before: a[0], after: b[0] }
+    if (!same) {
+      const pixels = (p) => ff(p, '-an', '-pix_fmt', 'yuv420p', '-fps_mode', 'passthrough', '-f', 'rawvideo')
+      const src = pixels(path(x))
+      const copy = pixels(path(y))
+      const n = (480 * 854 * 3) / 2
+      assert.equal(src.length, 164 * n)
+      assert.equal(copy.length, src.length)
+      const differences = []
+      for (let frame = 0; frame < 164; frame++) {
+        let square = 0
+        for (let j = frame * n; j < (frame + 1) * n; j++) square += (src[j] - copy[j]) ** 2
+        if (square) differences.push({ frame, psnr: fixed(10 * Math.log10((255 * 255 * n) / square)) })
+      }
+      assert(differences.length)
+      out[y + 'Equality'].differences = differences
+      console.error(run, x, y, '재압축 화면 완전 일치 실패', differences.length)
+      process.exitCode = 2
+    }
+    out[y + 'Decoded'] = b
+  }
+  assert.equal(srt('captioned'), cue(1, 60, 80, '한 구절만'))
+  assert.equal(srt('original'), srt('restored'))
+  assert.equal(srt('fixed'), cue(1, 44, 64, '오늘은') + cue(2, 64, 112, '날씨가 좋습니다.'))
+  assert.equal(before.inputs[0].frames - before.inputs[0].end, 12)
+  const files = json('_검수/앱-P3-s4cmp30/입력자료.json').movies
+  const refs = files.flatMap(({ name, hash: expected }) => {
+    const p = local('03_테이크/' + name)
+    assert.equal(hash(readFileSync(p)), expected)
+    return planes(p)
+  })
+  const order = [...seq(44, 12), ...seq(72, 60), ...seq(48, 132)]
+  const base = planes(path('plain'))
+  for (const key of ['plain', 'captioned', 'fixed', 'original', 'restored']) {
+    const frames = key === 'plain' ? base : planes(path(key))
+    const mapped = frames.map((f) => {
+      const ranks = refs
+        .map((s, i) => ({ i, err: delta(f, s, 37, 480 * 490) }))
+        .sort((a, b) => a.err - b.err)
+        .slice(0, 6)
+      ranks.forEach((x) => (x.err = delta(f, refs[x.i], 2, 480 * 490)))
+      ranks.sort((a, b) => a.err - b.err)
+      assert(ranks[0].err < ranks[1].err)
+      return ranks[0].i
+    })
+    assert.deepEqual(mapped, order)
+    out[key + 'Order'] = mapped
+    if (key === 'captioned') {
+      out.burned = changed(frames, base, 480 * 500, 480 * 820)
+      assert.deepEqual(out.burned, seq(20, 60))
+    }
+  }
+  const rawAudio = pcm(path('original'))
+  const revisedAudio = pcm(path('fixed'))
+  const mix = pcm(from('mix', '편집음성.wav'))
+  const input = decodeAlso(local('03_테이크/오늘 날씨.mp4'))
+  const mid = mix.subarray(44 * 8000, 116 * 8000)
+  assert(bits(mid, input, 0, 20) && bits(mid, input, 68, 72) && !bits(mid, input, 20, 68))
+  assert(
+    bits(rawAudio, revisedAudio, 0, 60) &&
+      bits(rawAudio, revisedAudio, 116, 164) &&
+      !bits(rawAudio, revisedAudio, 64, 112)
+  )
+  out.audio = {
+    preAndPostPCM: true,
+    compressedOutsideWith4FrameGuard: true,
+    changed: [64, 112],
+    samples: mix.length / 4,
+  }
+}
+if (scenario === 'editbenchspot') {
+  const input = local('03_테이크/회전.mp4')
+  assert.equal(hash(readFileSync(input)), t.inputs[0].hash)
+  const records = []
+  for (const [key, w, h] of [
+    ['vertical', 480, 854],
+    ['horizontal', 854, 480],
+  ]) {
+    verify(key, 360)
+    assert.deepEqual([t[key].width, t[key].height], [w, h])
+    assert.equal(srt(key), cue(1, 12, 348, '여름스튜디오'))
+    const frames = planes(path(key), Math.floor(w / 4) * 2, Math.floor(h / 4) * 2)
+    const refs = planes(input, Math.floor(w / 4) * 2, Math.floor(h / 4) * 2)
+    assert.equal(frames.length, 360)
+    assert.equal(refs.length, 360)
+    const hashes = frames.map((b) => hash(b.subarray(0, b.length * 0.55)))
+    const errors = frames.map((a, i) => delta(a, refs[i], 5, a.length * 0.55))
+    const quarter = [0, 90, 180, 270].map((i) =>
+      delta(frames[i], frames[(i + 90) % 360], 3, frames[0].length * 0.55)
+    )
+    assert.equal(new Set(hashes).size, 360)
+    assert(Math.max(...errors) < 12)
+    assert(Math.min(...quarter) > 1)
+    records.push({
+      key,
+      w,
+      h,
+      distinct: new Set(hashes).size,
+      worstMeanDeviation: Math.max(...errors),
+      quarter,
+    })
+  }
+  out.orientation = records
+}
+if (scenario === 'editbenchreading') {
+  const before = report('editbenchtalk')
+  t.insert = before.insert
+  verify('insert', 96)
+  verify('readable', 96)
+  assert.equal(hash(pcm(path('insert'))), hash(pcm(path('readable'))))
+  assert.equal(file(from('insert', '자막.en.srt')), file(from('readable', '자막.en.srt')))
+  assert.equal(
+    file(from('readable', '자막.ko.srt')),
+    cue(1, 0, 30, '안녕하세요.') + cue(2, 30, 96, '오늘은 날씨가 나쁩니다.')
+  )
+  const changedFrames = changed(planes(path('insert')), planes(path('readable')), 480 * 500, 480 * 840)
+  assert.deepEqual(changedFrames, seq(7, 23))
+  out.correction = { changedFrames, audio: true, English: true }
+}
+if (scenario === 'editbenchtalk') {
+  verify('speech', 96)
+  verify('insert', 96)
+  const base = planes(path('speech')),
+    insert = planes(path('insert'))
+  const area = changed(insert, base, 480 * 130, 480 * 560)
+  assert.deepEqual(area, seq(20, 36))
+  assert.equal(hash(pcm(path('speech'))), hash(pcm(path('insert'))))
+  const mix = pcm(from('handoff', '편집음성.wav'))
+  const shot = t.inputs[0]
+  let camera = shot.name
+  if (process.argv[4] === '--relinked') {
+    const { link } = report('editbenchlost')
+    assert(link.camera && link.id === shot.id && link.label === '이동한 촬영본.mp4')
+    camera = link.label
+    out.previousHandoffStale = true
+  }
+  const location = (rel) => local(rel === '03_테이크/' + shot.name ? '03_테이크/' + camera : rel)
+  const pathToVoice = location('03_테이크/' + shot.name)
+  assert.equal(hash(readFileSync(pathToVoice)), shot.hash)
+  const mic = decodeAlso(pathToVoice)
+  const expected = Buffer.concat([mic.subarray(0, 23 * 8000), mic.subarray(43 * 8000, 116 * 8000)])
+  assert.equal(hash(mix), hash(expected))
+  const removed = mic.subarray(23 * 8000, 43 * 8000)
+  const peak = Math.max(...seq(20).map((i) => rms(removed, i * 8000, (i + 1) * 8000)))
+  assert(peak < 104)
+  const layers = json(from('handoff', '상세편집.json'))
+  assert.equal(layers.sources.length, 2)
+  for (const source of layers.sources) assert.equal(hash(readFileSync(location(source.file))), source.sha256)
+  for (const lang of ['ko', 'en']) {
+    const wanted = t.edit.cues
+      .filter((c) => c.lang === lang)
+      .map((c, i) => cue(i + 1, c.start, c.end, c.text))
+      .join('')
+    assert.equal(file(from('insert', '자막.' + lang + '.srt')), wanted)
+  }
+  out.interview = {
+    overlay: area,
+    deleted: [23, 43],
+    removedMaxFrameRms: peak,
+    pcm48k: mix.length / 4,
+    match: true,
+    tracked: layers.sources.length,
+    cues: t.edit.cues,
+  }
+}
+if (['editbenchone', 'editbenchtwo', 'editbenchthree'].includes(scenario)) {
+  verify('draft', 164)
+  verify('episode', 164)
+  const text = t.edit.cues[0].text
+  assert.equal(srt('episode'), cue(1, 64, 112, text))
+  assert.notEqual(srt('episode'), srt('draft'))
+  const a = pcm(path('draft')),
+    b = pcm(path('episode'))
+  assert(bits(a, b, 0, 60) && bits(a, b, 116, 164) && !bits(a, b, 64, 112))
+  const lines = changed(planes(path('draft')), planes(path('episode')), 480 * 500, 480 * 840)
+  assert.deepEqual(lines, seq(48, 64))
+  assert.equal(t.references.length, 3)
+  for (const { refs } of t.references) {
+    assert.deepEqual(refs.map((r) => r.role).sort(), ['character', 'costume', 'space'])
+    for (const r of refs) {
+      assert(r.approved)
+      assert.equal(hash(readFileSync(join(dir, '봄날 작업실', '에셋', r.rel))), r.hash)
+    }
+  }
+  out.episode = {
+    phrase: text,
+    references: t.references.map((s) => s.refs.map((r) => r.hash)),
+    audio: true,
+    captions: lines,
+  }
 }
 console.log(JSON.stringify(out, null, 2))

@@ -480,8 +480,8 @@ function Deliver({
       </Group>
       <Group title="외부 편집과 증적">
         <p>
-          외부 편집본에는 원본 컷과 로컬 경로, 혼합 음성, 자막 파일이 들어갑니다. 효과와 겹침 영상은
-          상세편집.json에 따로 저장합니다. 같은 화면이 필요하면 최종 영상을 사용하세요.
+          다른 곳에서 이어 편집하려면 회차 폴더를 통째로 옮겨 이동용.otio를 여세요. 편집.otio와 FCPXML에는
+          이 Mac의 경로가 들어갑니다. 자막은 SRT, 겹침과 효과는 상세편집.json에서 확인하세요.
         </p>
         <button className="btn" data-produce="exchange" onClick={() => produce('exchange')}>
           <Download size={15} />

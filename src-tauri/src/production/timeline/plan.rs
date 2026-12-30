@@ -358,10 +358,17 @@ pub(super) fn catalog(db: &Connection, w: &Workspace, project: &str) -> Res<Valu
         .map_err(msg)?;
     ids.extend(footage::ids(db, project)?);
     let mut list = vec![];
+    let mut missing = vec![];
     let mut invalid = 0;
     for id in ids {
         let Ok(s) = source(db, w, project, &id, false) else {
             invalid += 1;
+            if let Ok((s, rev)) = footage::missing(db, w, project, &id) {
+                missing.push(json!({
+                    "id":id, "name":s.label, "proof":s.proof, "linkRev":rev,
+                    "first":s.first, "frames":s.frames, "hash":s.take.hash
+                }));
+            }
             continue;
         };
         list.push(
@@ -370,7 +377,7 @@ pub(super) fn catalog(db: &Connection, w: &Workspace, project: &str) -> Res<Valu
             "width":s.width,"height":s.height,"proof":s.proof,"speech":s.take.report["speech"]}),
         );
     }
-    Ok(json!({"list":list,"invalid":invalid,"voice":voice::status(&w.profile)}))
+    Ok(json!({"list":list,"invalid":invalid,"missing":missing,"voice":voice::status(&w.profile)}))
 }
 pub(super) fn sound_list(db: &Connection, w: &Workspace, query: &str) -> Res<Value> {
     knowledge::ensure_safe(query)?;

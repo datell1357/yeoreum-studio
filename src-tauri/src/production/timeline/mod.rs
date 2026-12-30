@@ -6,6 +6,7 @@ mod exchange;
 mod footage;
 mod plan;
 mod player;
+mod relink;
 mod render;
 mod voice;
 use plan::Plan;
@@ -48,6 +49,7 @@ pub enum Request {
         end: u32,
         approved: bool,
     },
+    RelinkFootage(relink::Selection),
     Waveform {
         id: String,
         start: u32,
@@ -181,15 +183,41 @@ fn intact(root: &Path, item: &Value) -> Res<()> {
     Ok(())
 }
 
+fn source_paths(plan: &Plan) -> String {
+    let paths: Vec<_> = plan
+        .sources
+        .values()
+        .map(|s| (&s.take.id, &s.rel))
+        .collect();
+    ws::sha(json!([plan.root, paths]).to_string().as_bytes())
+}
+
 pub(super) fn available(db: &Connection, w: &Workspace, project: &str) -> Res<Value> {
     let mut result = latest(db, project)?;
     let entries = result.as_object_mut().ok_or(CHANGED)?;
     if !entries.is_empty() {
         let doc = storage::doc(db, project, DOC)?;
-        if Plan::build(db, w, project, &doc["value"]["timeline"], false).is_err() {
+        let Ok(plan) = Plan::build(db, w, project, &doc["value"]["timeline"], false) else {
             return Ok(json!({}));
+        };
+        // A matching media digest keeps playback valid. Old exchange files and
+        // evidence can still point to a previous location after relinking.
+        let paths = source_paths(&plan);
+        let legacy_ok = plan.sources.values().all(|s| {
+            s.adapter != "camera" || s.take.report["name"].as_str() == Some(s.label.as_str())
+        });
+        for key in ["exchange", "evidence"] {
+            if entries
+                .get(key)
+                .is_some_and(|v| match v.get("sourcePaths") {
+                    Some(stamp) => stamp.as_str() != Some(paths.as_str()),
+                    None => !legacy_ok,
+                })
+            {
+                entries.remove(key);
+            }
         }
-        let root = w.locate(db, Some(project))?;
+        let root = plan.root;
         let mut invalid = false;
         for key in ["final", "preview", "verify", "exchange", "evidence"] {
             if entries.get(key).is_some_and(|v| intact(&root, v).is_err()) {
@@ -342,6 +370,7 @@ impl Backend {
                 }
                 self.camera(app, profile, project, &name, Some((hash, start, end)))
             }
+            RelinkFootage(selection) => selection.run(self, profile, project),
             Waveform { id, start, end } => {
                 let source = self.production_scope(p, project, |db, w| {
                     plan::source(db, w, project, &id, false)
@@ -492,7 +521,7 @@ impl Backend {
                 self.production_scope(p,project,|db,w|{
                     let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(msg)?;
                     let current=Plan::load(&tx,w,project,rev)?;
-                    if current.stamp!=plan.stamp || current.root!=plan.root || slot!=resolve(&current.root,ws::SLOTS[slot_index])?
+                    if current.stamp!=plan.stamp || source_paths(&current)!=source_paths(&plan) || current.root!=plan.root || slot!=resolve(&current.root,ws::SLOTS[slot_index])?
                         || temp.path().is_symlink() || out.is_symlink() || file_hash(&out.join(filename))?!=digest {
                         return Err(CHANGED.into())
                     }
@@ -500,6 +529,9 @@ impl Backend {
                         if available(&tx,w,project)?!=prior {return Err(CHANGED.into())}
                         if let Some(h)=prior["final"]["hash"].as_str(){ready(&plan.root,&prior,"final",h)?;}
                         info["movie"]=prior["final"]["hash"].clone();
+                    }
+                    if matches!(action,Product::Exchange|Product::Evidence){
+                        info["sourcePaths"]=json!(source_paths(&plan));
                     }
                     let notes=current.gate(&tx,w,project,&gaps)?;
                     let meta=json!({"file":relative,"hash":digest,"stamp":plan.stamp,"rev":rev,"time":now(),

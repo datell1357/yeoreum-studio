@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import assert from 'node:assert/strict'
+import { verifyBundle } from './verify-release.mjs'
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 
@@ -29,11 +30,10 @@ run(process.execPath, [
 ])
 run(process.execPath, ['scripts/scope.mjs', '--app', root])
 run('/usr/bin/plutil', ['-lint', root + '/Contents/Info.plist'])
-run('/usr/bin/codesign', ['--verify', '--deep', '--strict', '--verbose=2', root])
+console.log('제품 구성 대조', verifyBundle(root, JSON.parse(readFileSync('package.json', 'utf8')).version))
 const media = resolve(root, 'Contents/Resources/media')
 for (const name of ['ffmpeg', 'ffprobe']) {
   const binary = resolve(media, name)
-  run('/usr/bin/codesign', ['--verify', '--strict', binary])
   run(binary, ['-hide_banner', '-version'])
 }
 for (const name of ['NOTICE.md', 'LICENSE.md', 'COPYING.LGPLv2.1', 'THIRD_PARTY.txt']) {

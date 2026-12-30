@@ -4,8 +4,11 @@ import { join, relative } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import assert from 'node:assert/strict'
 const run = process.argv[2]
-assert(/^P3-s[56][a-z0-9]+$/.test(run))
-const old = realpathSync('_검수/앱-' + (/^P3-s[56]tail/.test(run) ? 'P3-s4tail30' : 'P3-s4cmp30'))
+assert(/^P3-s[567][a-z0-9]+$/.test(run))
+const upgrade = run.startsWith('P3-s7') && !run.startsWith('P3-s7tail')
+const old = realpathSync(
+  '_검수/앱-' + (upgrade ? 'P3-s6reg01' : /^P3-s[567]tail/.test(run) ? 'P3-s4tail30' : 'P3-s4cmp30')
+)
 const base = join(realpathSync('_검수'), '앱-' + run)
 assert(!existsSync(base))
 for (const file of ['studio.sqlite', 'studio.sqlite-wal', 'studio.sqlite-shm', '봄날 작업실'])
@@ -36,7 +39,28 @@ db.exec('COMMIT')
 console.log(query('select count(*) n from takes where is_locked=1'))
 db.close()
 const dir = join(remap(project.work_dir), '03_테이크')
-if (!/^P3-s[56]tail/.test(run)) {
+if (upgrade) {
+  const { execFileSync } = await import('node:child_process')
+  execFileSync('ffmpeg', [
+    '-v',
+    'error',
+    '-nostdin',
+    '-n',
+    '-threads',
+    '1',
+    '-i',
+    join(dir, '다음 약속.mp4'),
+    '-map',
+    '0:v:0',
+    '-c',
+    'copy',
+    '-metadata',
+    'title=긴 대체본',
+    join(dir, '긴 대체본.mp4'),
+  ])
+  const film = '_검수/7단계/광고입력/회전.mp4'
+  if (existsSync(film)) copyFileSync(film, join(dir, '회전.mp4'), 1)
+} else if (!/^P3-s[567]tail/.test(run)) {
   copyFileSync('_검수/비교평가_20261230/Shoty/같은컷.mp4', join(dir, '촬영 시험.mp4'), 1)
   copyFileSync(join(dir, '인사 & 손짓.mp4'), join(dir, '이름을 바꾼 테이크.mp4'), 1)
 }

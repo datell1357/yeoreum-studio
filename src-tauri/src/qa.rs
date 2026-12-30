@@ -82,6 +82,21 @@ pub fn folder() -> io::Result<PathBuf> {
                 | "s6external"
                 | "s6probe"
                 | "recheck"
+                | "editbenchsame"
+                | "editbenchpair"
+                | "editbenchchange"
+                | "editbenchreopen"
+                | "editbenchspot"
+                | "editbenchtalk"
+                | "editbenchreading"
+                | "editbenchone"
+                | "editbenchtwo"
+                | "editbenchthree"
+                | "editbenchsize"
+                | "editbenchlost"
+                | "editbenchcheck"
+                | "editbenchlong"
+                | "editbenchstop"
                 | "editupgrade"
                 | "editprep"
                 | "editlock"
@@ -163,7 +178,7 @@ pub fn page(web: &Webview<tauri::Wry>, event: &PageLoadPayload<'_>) {
     let handle = web.app_handle().clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(
-            if matches!(case().as_str(), "editlong" | "editscale") {
+            if matches!(case().as_str(), "editlong" | "editscale" | "editbenchlong") {
                 3600
             } else if case().starts_with("edit") || case().starts_with("s6") {
                 360
@@ -175,11 +190,12 @@ pub fn page(web: &Webview<tauri::Wry>, event: &PageLoadPayload<'_>) {
         handle.exit(2);
     });
     let script = format!(
-        "window.__studioCase={};\n{}\n{}\n{}\n{}\n{}",
+        "window.__studioCase={};\n{}\n{}\n{}\n{}\n{}\n{}",
         json!(case()),
         include_str!("../../tests/generation-qa.js"),
         include_str!("../../tests/production-qa.js"),
         include_str!("../../tests/review-qa.js"),
+        include_str!("../../tests/benchmark-qa.js"),
         include_str!("../../tests/timeline-qa.js"),
         include_str!("../../tests/desktop-qa.js")
     );

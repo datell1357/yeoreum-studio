@@ -544,6 +544,33 @@
 .camera-source p[role='alert'] {
   color: #ebc871;
 }
+.camera-missing {
+  padding-block: 8px;
+}
+.camera-missing .btn {
+  flex: none;
+  height: 32px;
+}
+.camera-relink {
+  padding: 24px;
+  max-height: 90vh;
+  overflow: auto;
+}
+.camera-relink > section {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.camera-relink label {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.camera-relink select,
+.camera-relink .btn {
+  height: 40px;
+}
+.camera-relink footer {
+  gap: 8px;
+}
 @container assembly (max-width: 695px) {
   .source-row {
     gap: 4px;
