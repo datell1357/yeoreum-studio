@@ -29,6 +29,7 @@ import {
 import { Group } from './controls'
 import { useBranch, canPromote } from './BoardTakes'
 import { ReviewPlayer, type Controller } from './ReviewPlayer'
+import { ReviewChanges, type Selection } from './ReviewChanges'
 import { firstUsable, savedRange, tailRequest, usage, type Choice, type ReviewProof } from './ReviewRange'
 import { FeedbackDialog, ImportTake } from './ReviewActions'
 import './review.css'
@@ -52,6 +53,7 @@ function Inspection({ subject, changed }: { subject: Subject; changed: () => voi
   const [choice, choose] = useState<Choice | null>(null)
   const [endReceipt, confirmEnd] = useState<string | null>(null)
   const controller = useRef<Controller>(null)
+  const [selection, selectRegion] = useState<Selection | null>(null)
   const locked = take.locked
   const hasTail = !!meta && meta.right > meta.count
   const first = firstUsable(version.model)
@@ -204,6 +206,7 @@ function Inspection({ subject, changed }: { subject: Subject; changed: () => voi
           subject={subject}
           meta={meta}
           control={controller}
+          selection={selection}
           notes={scores.notes}
           reload={reload}
           onEndFrame={confirmEnd}
@@ -321,6 +324,9 @@ function Inspection({ subject, changed }: { subject: Subject; changed: () => voi
                   <p role="status">{rangeStatus(meta)}</p>
                 </div>
               </Group>
+            )}
+            {meta && take.kind === 'video' && (
+              <ReviewChanges key={meta.folder} meta={meta} control={controller} selectRegion={selectRegion} />
             )}
             <Group title="화면 평가" extra={<span>5점 기준</span>}>
               {scale.map((k) => (

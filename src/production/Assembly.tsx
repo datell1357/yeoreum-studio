@@ -43,6 +43,7 @@ import {
   type Source,
 } from './timeline'
 import { AssemblyPanel, type Panel } from './AssemblyPanel'
+import { revisionFrame } from './revision'
 import { Picture, Tracks, RenderedStill } from './Tracks'
 import { CameraSource } from './CameraSource'
 import './assembly.css'
@@ -65,6 +66,8 @@ export default function Assembly() {
     setDelivery,
     deliverNow,
     reviewDock,
+    revisionOrigin,
+    setRevisionOrigin,
     query,
     saveNow,
     showPanel,
@@ -75,8 +78,7 @@ export default function Assembly() {
     [attempt, refresh] = useState(0)
   const [chosen, choose] = useState(''),
     [panel, tab] = useState<Panel>('편집')
-  const [position, head] = useState(0),
-    [playing, setPlaying] = useState(false),
+  const [playing, setPlaying] = useState(false),
     [muted, mute] = useState(true),
     [guide, toggleGuide] = useState(true)
   const [mode, view] = useState<'preview' | 'final' | 'source'>(
@@ -88,6 +90,10 @@ export default function Assembly() {
   const [playError, setPlayError] = useState('')
   const assembly = useMemo(() => body.timeline ?? emptyAssembly(shot.aspect), [body.timeline, shot.aspect])
   const { entries, frames } = useMemo(() => spans(assembly.clips), [assembly])
+  const [position, head] = useState(() => revisionFrame(entries, revisionOrigin))
+  useEffect(() => {
+    if (revisionOrigin) setRevisionOrigin(null)
+  }, [revisionOrigin, setRevisionOrigin])
   const frame = bounded(position, frames)
   const hit = point(entries, frame)
   const sources = useMemo(() => new Map(catalog?.list.map((s) => [s.id, s])), [catalog])
@@ -179,6 +185,7 @@ export default function Assembly() {
         e.ctrlKey ||
         e.altKey ||
         e.isComposing ||
+        (e.code === 'Space' && e.target instanceof Element && e.target.closest('.revision-plan button')) ||
         document.querySelector('dialog[open]') ||
         (e.target instanceof Element && e.target.closest('textarea,input,select,[contenteditable=true]'))
       )

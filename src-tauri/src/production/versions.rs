@@ -70,14 +70,14 @@ pub fn list(db: &Connection, project: &str) -> Res<Vec<Value>> {
     let mut query=db.prepare("SELECT v.id,v.scene_id,v.version_no,v.mode,v.blocks_json,v.raw_text,v.target_model,v.target_platform,v.diff_from_parent_json,v.change_summary_line,v.ref_snapshot_json,v.created_at,v.preflight_report_json
         FROM prompt_versions v JOIN scenes s ON v.scene_id=s.id JOIN blocks b ON b.id=s.block_id
         WHERE b.project_id=? ORDER BY v.created_at DESC,v.version_no DESC").map_err(msg)?;
-    let mut takes=db.prepare("SELECT take_code,file_rel_path,is_locked,file_sha256,media_kind,id,lineage_kind,parent_take_id,qa_status,qa_scores_json,failure_category,refund_note,width,height,fps,duration_sec,resolution_tier FROM takes WHERE prompt_version_id=? ORDER BY rowid").map_err(msg)?;
+    let mut takes=db.prepare("SELECT take_code,file_rel_path,is_locked,file_sha256,media_kind,id,lineage_kind,parent_take_id,qa_status,qa_scores_json,failure_category,refund_note,width,height,fps,duration_sec,resolution_tier,adapter_kind FROM takes WHERE prompt_version_id=? ORDER BY rowid").map_err(msg)?;
     let mut rows = query.query([project]).map_err(msg)?;
     let mut versions = Vec::new();
     while let Some(r) = rows.next().map_err(msg)? {
         let text = |i| r.get::<_, String>(i).map_err(msg);
         let parsed = |i| serde_json::from_str::<Value>(&text(i)?).map_err(msg);
         let id = text(0)?;
-        let results=takes.query_map([&id],|r|Ok(json!({"code":r.get::<_,String>(0)?,"file":r.get::<_,String>(1)?,"locked":r.get::<_,bool>(2)?,"hash":r.get::<_,String>(3)?,"kind":r.get::<_,String>(4)?,"id":r.get::<_,String>(5)?,"lineage":r.get::<_,String>(6)?,"parent":r.get::<_,Option<String>>(7)?,"status":r.get::<_,String>(8)?,"scores":r.get::<_,Option<String>>(9)?.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"failure":r.get::<_,Option<String>>(10)?,"refund":r.get::<_,Option<String>>(11)?,"width":r.get::<_,Option<u32>>(12)?,"height":r.get::<_,Option<u32>>(13)?,"fps":r.get::<_,Option<f64>>(14)?,"duration":r.get::<_,Option<f64>>(15)?,"tier":r.get::<_,String>(16)?}))).map_err(msg)?.collect::<Result<Vec<_>,_>>().map_err(msg)?;
+        let results=takes.query_map([&id],|r|Ok(json!({"code":r.get::<_,String>(0)?,"file":r.get::<_,String>(1)?,"locked":r.get::<_,bool>(2)?,"hash":r.get::<_,String>(3)?,"kind":r.get::<_,String>(4)?,"id":r.get::<_,String>(5)?,"lineage":r.get::<_,String>(6)?,"parent":r.get::<_,Option<String>>(7)?,"status":r.get::<_,String>(8)?,"scores":r.get::<_,Option<String>>(9)?.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"failure":r.get::<_,Option<String>>(10)?,"refund":r.get::<_,Option<String>>(11)?,"width":r.get::<_,Option<u32>>(12)?,"height":r.get::<_,Option<u32>>(13)?,"fps":r.get::<_,Option<f64>>(14)?,"duration":r.get::<_,Option<f64>>(15)?,"tier":r.get::<_,String>(16)?,"adapter":r.get::<_,String>(17)?}))).map_err(msg)?.collect::<Result<Vec<_>,_>>().map_err(msg)?;
         let report = parsed(12)?;
         versions.push(json!({"id":id,"scene":text(1)?,"number":r.get::<_,i64>(2).map_err(msg)?,"mode":text(3)?,
             "fields":parsed(4)?,"raw":text(5)?,"model":text(6)?,"platform":text(7)?,"delta":parsed(8)?,"summary":text(9)?,

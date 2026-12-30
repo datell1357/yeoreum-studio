@@ -1,10 +1,45 @@
-import { useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Check, FilePlus2 } from 'lucide-react'
 import { Modal } from '../ui'
 import { useStudio } from '../workbench'
 import { useSession } from './session'
 import { type Feedback, takeQuery } from './frames'
 import { pad, targets, type Stored } from './production'
+import './revision.css'
+
+export function RevisionReview() {
+  const { revisionOrigin: origin, takeId, shot, reviewDock, move, dirty, busy, save } = useSession()
+  const selected = origin && origin.take === takeId && origin.scene === shot.id
+  useLayoutEffect(() => {
+    if (selected) reviewDock?.querySelector('.review-branches')?.scrollIntoView({ block: 'center' })
+  }, [selected, reviewDock])
+  if (!reviewDock || !selected || !origin) return null
+  return createPortal(
+    <div className="revision-review" data-take={takeId}>
+      <div className="row between">
+        <button className="link-btn" data-revision="return" disabled={!!busy} onClick={() => move(6)}>
+          06 · {pad(origin.index + 1)}번 컷으로
+        </button>
+        {dirty ? (
+          <button className="link-btn" data-revision="save" disabled={!!busy} onClick={save}>
+            분기 전 저장
+          </button>
+        ) : (
+          <button
+            className="link-btn"
+            data-revision="locate"
+            onClick={() => reviewDock.querySelector('.review-branches')?.scrollIntoView({ block: 'center' })}
+          >
+            분기 위치로
+          </button>
+        )}
+      </div>
+      <p>새 판 초안은 0원 · 유료 생성 견적 미확정</p>
+    </div>,
+    reviewDock
+  )
+}
 
 export function ImportTake({ files, close }: { files: string[]; close: () => void }) {
   const { versions, setVersions, selectTake, query } = useSession()

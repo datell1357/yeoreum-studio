@@ -7,6 +7,7 @@ import {
   useState,
   useImperativeHandle,
   useMemo,
+  type PointerEvent,
   type Ref,
 } from 'react'
 import {
@@ -31,6 +32,7 @@ import { SheetImage } from './Sheets'
 import { cutAt, stamp, pad, roles, type Scores } from './production'
 import { advance, loadPairs, samples, type Proof, type Pair, type Subject } from './frames'
 import { readLimit } from './ReviewRange'
+import type { Selection } from './ReviewChanges'
 import type { Cut } from './scene-types'
 import { Segments } from './controls'
 const Silhouette = lazy(() => import('./ReviewOverlay'))
@@ -64,7 +66,8 @@ function Source({ image }: { image: HTMLImageElement }) {
 
 // A prepared pair is the unit of display. Late I/O holds both views on the previous frame.
 function usePair(meta: Proof) {
-  const { query } = useSession()
+  const { query, revisionOrigin } = useSession()
+  const firstFrame = revisionOrigin?.take === meta.id ? Math.min(meta.right - 1, revisionOrigin.source) : 0
   const [pair, show] = useState<Decoded | null>(null)
   const [playing, play] = useState(false),
     [error, fail] = useState('')
@@ -81,7 +84,7 @@ function usePair(meta: Proof) {
       nextDue = 0
     const cache = new Map<number, Decoded>()
     const state = source.current
-    state.current = state.target = 0
+    state.current = state.target = firstFrame
     state.playing = false
     function display() {
       if (!active) return
@@ -154,7 +157,7 @@ function usePair(meta: Proof) {
       clearTimeout(timer)
       cache.clear()
     }
-  }, [meta, query])
+  }, [meta, query, firstFrame])
   function seek(i: number) {
     source.current.seek(i, false)
   }
@@ -381,6 +384,43 @@ function Master({ subject }: { subject: Subject }) {
     </div>
   )
 }
+function RegionPicker({ selection, pause }: { selection: Selection; pause: () => void }) {
+  const start = useRef<[number, number] | null>(null)
+  const [x, y, width, height] = selection.region
+  const valid = x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= 100 && y + height <= 100
+  function point(e: PointerEvent<HTMLDivElement>): [number, number] {
+    const box = e.currentTarget.getBoundingClientRect()
+    const percent = (n: number) => Math.max(0, Math.min(100, Math.round(n * 100)))
+    return [percent((e.clientX - box.left) / box.width), percent((e.clientY - box.top) / box.height)]
+  }
+  function drag(e: PointerEvent<HTMLDivElement>) {
+    if (!start.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return
+    const [a, b] = start.current
+    const [u, v] = point(e)
+    if (a !== u && b !== v)
+      selection.change([Math.min(a, u), Math.min(b, v), Math.abs(a - u), Math.abs(b - v)])
+  }
+  return (
+    <div
+      className="change-picker"
+      title="드래그해 검사 영역 지정"
+      onPointerDown={(e) => {
+        if (e.button !== 0 || !e.isPrimary) return
+        pause()
+        start.current = point(e)
+        e.currentTarget.setPointerCapture(e.pointerId)
+      }}
+      onPointerMove={drag}
+      onPointerUp={drag}
+      onLostPointerCapture={() => {
+        start.current = null
+      }}
+    >
+      {valid && <span style={{ left: x + '%', top: y + '%', width: width + '%', height: height + '%' }} />}
+    </div>
+  )
+}
+
 export function ReviewPlayer({
   meta,
   subject,
@@ -388,6 +428,7 @@ export function ReviewPlayer({
   notes,
   reload,
   onEndFrame,
+  selection,
 }: {
   meta: Proof
   subject: Subject
@@ -395,6 +436,7 @@ export function ReviewPlayer({
   notes: Scores['notes']
   reload: () => void
   onEndFrame: (receipt: string | null) => void
+  selection?: Selection | null
 }) {
   const { pair, error, playing, pause, seek, step, toggle, playTail } = usePair(meta)
   const [grid, setGrid] = useState(false),
@@ -426,6 +468,15 @@ export function ReviewPlayer({
     row = block && !inTail && pair?.left ? cutAt(block.cuts, frame) : null
   const ratio = version.preview ? version.preview.width / version.preview.height : take.width / take.height
   const video = take.kind === 'video'
+  const resultLabel = !video
+    ? '결과 시트'
+    : take.adapter === 'local_comfyui'
+      ? '로컬 보정본'
+      : take.adapter === 'manual_import'
+        ? '외부 영상'
+        : take.adapter === 'web_bridge'
+          ? '웹 수령본'
+          : '생성 영상'
   const diff = meta.left > 0 && meta.left !== meta.right
   if (error)
     return (
@@ -486,9 +537,7 @@ export function ReviewPlayer({
                 <b>
                   {left
                     ? '3D 프리비즈'
-                    : take.code +
-                      ' · ' +
-                      (inTail ? '미대조 구간 · ' + frame + '번' : video ? '생성 영상' : '결과 시트')}
+                    : take.code + ' · ' + (inTail ? '미대조 구간 · ' + frame + '번' : resultLabel)}
                 </b>
                 <span>
                   {left ? version.preview?.width : take.width} ×{' '}
@@ -508,6 +557,7 @@ export function ReviewPlayer({
                   )}
                   {grid && <div className="thirds-lines" />}
                   {map && row && <MapView cut={row.cut} local={row.local} />}
+                  {!left && selection && <RegionPicker selection={selection} pause={pause} />}
                 </div>
               </div>
             </figure>

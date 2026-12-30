@@ -67,6 +67,26 @@ pub enum Request {
     Target {
         remote: String,
     },
+    Jobs,
+    Candidates {
+        submit: String,
+        #[serde(default)]
+        offset: usize,
+    },
+    Attach {
+        submit: String,
+        file: String,
+        hash: String,
+        approved: bool,
+    },
+    Prepare {
+        rev: i64,
+        version: String,
+        remote: String,
+        approved: bool,
+        #[serde(default)]
+        exceptions: Vec<Exception>,
+    },
     Quote {
         rev: i64,
         version: String,
@@ -109,10 +129,20 @@ pub enum Request {
 #[cfg(feature = "app-qa")]
 impl Request {
     pub fn allowed_in_qa(&self) -> bool {
+        if matches!(self, Self::Jobs) {
+            return true;
+        }
+        if let Self::Prepare { remote, .. } | Self::Quote { remote, .. } = self {
+            return crate::qa::live_canvas().as_ref() == Some(remote) || crate::qa::local_orders();
+        }
         if crate::qa::local_orders() {
             return matches!(
                 self,
-                Self::Produce { .. }
+                Self::Run { .. }
+                    | Self::Candidates { .. }
+                    | Self::Attach { .. }
+                    | Self::Status { .. }
+                    | Self::Produce { .. }
                     | Self::Collect { .. }
                     | Self::Follow { .. }
                     | Self::StatusOf { .. }
@@ -199,6 +229,39 @@ impl Backend {
         let p = self.production_scope(Some(profile), project, |_, w| Ok(w.profile.clone()))?;
         use Request::*;
         match request {
+            Prepare {
+                rev,
+                version,
+                remote,
+                approved,
+                exceptions,
+            } => dreamina::prepare::create(
+                self,
+                &p,
+                project,
+                dreamina::prepare::Request {
+                    rev,
+                    version,
+                    remote,
+                    approved,
+                    exceptions,
+                },
+            ),
+            Jobs => self.production_scope(Some(profile), project, |db, _| {
+                dreamina::receipts::jobs(db, project)
+            }),
+            Candidates { submit, offset } => {
+                dreamina::receipts::candidates(self, app, &p, project, &submit, offset)
+            }
+            Attach {
+                submit,
+                file,
+                hash,
+                approved,
+            } => {
+                require_approval(approved)?;
+                dreamina::receipts::attach(self, app, &p, project, &submit, &file, &hash)
+            }
             Status { target } => match target.as_str() {
                 "local" => comfy::status(),
                 "newtake" => newtake::check(&p, None),

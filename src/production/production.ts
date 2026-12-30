@@ -50,6 +50,7 @@ export type Scores = {
   animation?: boolean[]
 }
 export type Take = {
+  adapter?: string
   id: string
   code: string
   file: string

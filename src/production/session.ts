@@ -1,4 +1,5 @@
-import { runTimeline, type Delivery, type Product } from './timeline'
+import { runTimeline, type Delivery, type Product, type Source } from './timeline'
+import { revisionRoute, type RevisionHit, type RevisionOrigin } from './revision'
 import type { ReviewDraft } from './frames'
 import { createContext, useContext, useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import type { Exception, Report, WikiContext, Project, Send } from '../model'
@@ -62,6 +63,7 @@ export function useProductionState({ project, send, revision, notice, fail, show
   // Unsaved decisions stay local to this work and never write feedback.
   const reviewDrafts = useMemo(() => new Map<string, ReviewDraft>(), [projectId])
   const [takeId, selectTake] = useState('')
+  const [revisionOrigin, setRevisionOrigin] = useState<RevisionOrigin | null>(null)
   const [received, setDelivery] = useState<Delivery>({})
   const [backupFailed, setBackupFailed] = useState(false)
   const [reviewDock, setReviewDock] = useState<HTMLDivElement | null>(null)
@@ -86,7 +88,9 @@ export function useProductionState({ project, send, revision, notice, fail, show
   const lock = useRef(false),
     revRef = useRef(0)
   const ready = !!projectId && loaded === projectId
-  const dirty = ready && body !== baseline.current
+  // Following a clip into review only changes the selected scene. Real edits clone the document.
+  const dirty =
+    ready && (body.blocks !== baseline.current.blocks || body.timeline !== baseline.current.timeline)
   const flags = useRef({ dirty: false, busy: false })
   flags.current = { dirty, busy: !!busy }
   const query: Query = useCallback(
@@ -121,6 +125,7 @@ export function useProductionState({ project, send, revision, notice, fail, show
     setDelivery({})
     setBackupFailed(false)
     selectTake('')
+    setRevisionOrigin(null)
     setOutputs([])
     setTab('블록')
     setDock('검사')
@@ -250,6 +255,17 @@ export function useProductionState({ project, send, revision, notice, fail, show
       edit((_, p) => {
         p.current = id
       })
+  }
+  function reviewClip(hit: RevisionHit, source: Source) {
+    if (lock.current || !ready) return
+    const route = revisionRoute(latest.current, versions, hit, source)
+    if (!route) {
+      notice('선택한 컷의 발행판과 잠금을 다시 확인하세요.', true)
+      return
+    }
+    if (route.body !== latest.current) track(route.body)
+    setRevisionOrigin(route.origin)
+    reviewTake(route.origin.take)
   }
   function pick(id: string) {
     setSelected(id)
@@ -401,12 +417,16 @@ export function useProductionState({ project, send, revision, notice, fail, show
       clearAudit()
       reviewDrafts.clear()
       selectTake('')
+      setRevisionOrigin(null)
       setSelected('')
       setSheet('')
     },
     reviewDrafts,
     takeId,
     reviewTake,
+    reviewClip,
+    revisionOrigin,
+    setRevisionOrigin,
     selectTake,
     reviewDock,
     setReviewDock,

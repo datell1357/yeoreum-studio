@@ -1,5 +1,7 @@
 //! Official CLI only. A saved remote node must be an exact, single-output
-//! match before quoting. No remote node is created or edited as a side effect.
+//! match before quoting. Draft creation is a separate, confirmed action.
+pub(super) mod prepare;
+pub(super) mod receipts;
 use super::*;
 use std::sync::atomic::AtomicBool;
 use zeroize::Zeroizing;
@@ -75,12 +77,29 @@ fn balance(details: &Value, ceiling: u64) -> Res<()> {
     Ok(())
 }
 fn wallet(p: &WorkspaceProfile) -> Res<(String, Value)> {
+    let (session, details, _) = scoped_wallet(p)?;
+    Ok((session, details))
+}
+fn scoped_wallet(p: &WorkspaceProfile) -> Res<(String, Value, String)> {
     let auth = call(p, &["auth", "status"])?;
     if auth["loggedIn"] != true {
         return Err(BAD.into());
     }
     let details = call(p, &["auth", "account"])?;
-    Ok((identity(&auth, &details)?, details))
+    let session = identity(&auth, &details)?;
+    // Recovery must survive token renewal, but never a change of account.
+    let scope = ws::sha(
+        json!([
+            p.id,
+            auth["profile"],
+            auth["region"],
+            auth["environment"],
+            details["userId"]
+        ])
+        .to_string()
+        .as_bytes(),
+    );
+    Ok((session, details, scope))
 }
 pub(super) fn account(p: &WorkspaceProfile) -> Option<String> {
     wallet(p).ok().map(|x| x.0)
@@ -207,6 +226,7 @@ pub struct Quote {
     pub hash: String,
     pub credits: u64,
     subject: Value,
+    scope: String,
     pub video: bool,
 }
 fn exact_item(v: &Value, node: &str) -> Res<()> {
@@ -244,6 +264,7 @@ pub fn quote(
     if draft::is_web(&scene.shot) || scene.shot["branch"]["kind"] == "incremental_edit" {
         return Err("이 판은 참조를 포함해 웹 브리지로 전달하세요.".into());
     }
+    let scope = scoped_wallet(p)?.2;
     let snapshot = show(p, remote, node)?;
     let target = &snapshot["nodes"][0]["node"];
     matches_shot(&scene.shot, target)?;
@@ -268,6 +289,7 @@ pub fn quote(
     let subject = q["consumptionSubject"].clone();
     let hash = ws::sha(
         json!([
+            scope,
             version,
             scene.rev,
             remote,
@@ -285,6 +307,7 @@ pub fn quote(
         hash,
         credits,
         subject,
+        scope,
         video,
     })
 }
@@ -397,23 +420,25 @@ pub fn run(
     if quote(p, &scene, &version, &remote, &node)?.hash != expected {
         return Err(CHANGED_NODE.into());
     }
-    let current = wallet(p).ok();
+    let current = scoped_wallet(p).ok();
     b.production_scope(Some(&p.id),project,|db,w|{
         if let Some(key)=epoch{
             w.policy.account(current.as_ref().map(|c|c.0.as_str()))?;
             w.policy.quote(db,project,key,&q.subject,ceiling)?;
         }
         let details=&current.as_ref().ok_or("잔액을 확인하지 못해 중지했습니다.")?.1;
+        if current.as_ref().is_none_or(|v|v.2!=q.scope){return Err(receipts::ACCOUNT.into())}
         if let Err(e)=balance(details,ceiling){
             if let Some(key)=epoch{w.policy.halt(key,"크레딧 잔액을 확인한 뒤 실행 방식을 다시 정하세요.")}
             return Err(e)
         }
         credit_budget::reserve_with(db,project,OWNER,&expected,&cap,|tx|{
             ensure_unique(tx,project,&remote,&node)?;
+            receipts::unused(tx,project,&version,&remote,&node)?;
             let scene=target_version(tx,w,project,rev,&version,OWNER)?;
             let check=scene.check(w,project,Operation::Inspect,exceptions)?;
             w.submission(tx,check,approved||epoch.is_some(),Some((OWNER,&expected,&cap)))?;
-            storage::cas(tx,project,&key,&json!({"remote":remote,"node":node,"version":version,"scene":scene.id,"image":!q.video,"request":expected,"submit":submit,"ceiling":ceiling}),0)?;
+            storage::cas(tx,project,&key,&json!({"scope":q.scope,"state":"unknown","model":scene.shot["model"],"aspect":scene.shot["aspect"],"frames":draft::frames(&scene.shot)?,"created":now(),"remote":remote,"node":node,"version":version,"scene":scene.id,"image":!q.video,"request":expected,"submit":submit,"ceiling":ceiling}),0)?;
             Ok(())
         })
     })?;
@@ -439,7 +464,8 @@ pub fn run(
         return Err(pending(&submit));
     }
     b.production_scope(Some(&p.id), project, |db, _| {
-        credit_budget::accepted(db, project, OWNER, &expected, &submit)
+        credit_budget::accepted(db, project, OWNER, &expected, &submit)?;
+        receipts::accepted(db, project, &submit)
     })
     .map_err(|_| pending(&submit))?;
     Ok(json!({"submit":submit,"state":item["state"],"ceiling":ceiling}))
@@ -480,7 +506,14 @@ pub fn recover(b: &Backend, p: &WorkspaceProfile, project: &str, submit: &str) -
         string(&data["request"])?,
     );
     valid(remote, node)?;
+    receipts::check_account(p, data)?;
+    if data["settled"].is_u64() && (data["image"] == true || data["video"].is_object()) {
+        return Ok(receipts::report(data));
+    }
     let status = call(p, &["operation", "status", submit, "--project-id", remote])?;
+    if status["operationRef"] != submit {
+        return Err(BAD.into());
+    }
     let state = string(&status["state"])?;
     let snapshot = show(p, remote, node)?;
     let resources = &snapshot["nodes"][0]["node"]["resources"];
@@ -489,16 +522,41 @@ pub fn recover(b: &Backend, p: &WorkspaceProfile, project: &str, submit: &str) -
         .filter(|v| v["submitId"] == submit)
         .collect();
     let settled = settled_amount(&status, &rows, submit)?;
+    let mut next = data.clone();
+    next["state"] = json!(receipts::state(state));
+    next["results"] = json!(rows.len());
     if let Some(n) = settled {
-        b.production_scope(Some(&p.id), project, |db, _| {
-            credit_budget::accepted(db, project, OWNER, request, submit)?;
-            credit_budget::settle(db, project, OWNER, request, &n.to_string())
-        })?;
+        let resource = string(&rows[0]["resourceId"])?;
+        valid(remote, resource)?;
+        if !data["resource"].is_null() && data["resource"] != resource {
+            return Err(CHANGED.into());
+        }
+        next["resource"] = json!(resource);
+        next["settled"] = json!(n);
+        if next["image"] == false {
+            if let Ok(spec) = receipts::video_spec(p, remote, resource, &next) {
+                next["video"] = spec;
+            }
+        }
+    } else if !data["settled"].is_null() {
+        return Err(CHANGED.into());
     }
-    let resource = settled.map(|_| &rows[0]["resourceId"]);
-    Ok(
-        json!({"submit":submit,"state":state,"results":rows.len(),"settled":settled,"image":data["image"],"resource":resource}),
-    )
+    receipts::check_account(p, data)?;
+    b.production_scope(Some(&p.id), project, |db, _| {
+        let record = |db: &Connection| -> Res<()> {
+            if data != &next {
+                storage::cas(db, project, &key, &next, job["rev"].as_i64().ok_or(BAD)?)?;
+            }
+            Ok(())
+        };
+        if let Some(n) = settled {
+            credit_budget::accepted(db, project, OWNER, request, submit)?;
+            credit_budget::settle_with(db, project, OWNER, request, &n.to_string(), record)
+        } else {
+            record(db)
+        }
+    })?;
+    Ok(receipts::report(&next))
 }
 
 // The public CLI supports downloads for successful image resources only.
@@ -573,6 +631,11 @@ pub(super) fn collect(
         Ok(None)
     })?;
     if let Some(take) = existing {
+        if data["take"].is_null() {
+            b.production_scope(scope, project, |db, _| {
+                receipts::link(db, project, &job, string(&take["id"])?, "official")
+            })?;
+        }
         return Ok(take);
     }
     let temp = tempfile::Builder::new()
@@ -609,7 +672,9 @@ pub(super) fn collect(
             if draft::reference(db, &w.profile, &rel)?["hash"] != info.hash {
                 return Err(STALE.into());
             }
-            takes::register(db, w, project, version, &rel, &info, "mcp_cli")
+            takes::register_with(db, w, project, version, &rel, &info, "mcp_cli", |tx, id| {
+                receipts::link(tx, project, &job, id, "official")
+            })
         })();
         if saved.is_err() {
             bridge::move_new(&dest, &path, &info.hash)?;

@@ -980,5 +980,6 @@ window.reviewTest = async function ({
     trace.ledger = { spent: b.spent, cap: b.limit, remaining: b.remaining, mode: b.mode }
   }
 
+  if(scenario.startsWith('s6'))return window.generationTest({scenario,trace,$,all,button,click,el,key,snap,size,wait,readyDoc,write,geometry,assert,until,rect,esc,verify,send,snapshot,project,query,take,load,press,input,go,dismiss,idle,refused,confirm,publish,budget})
   await { bridge, review, reviewrestart, modes, disarmed, orders, recheck }[scenario]()
 }

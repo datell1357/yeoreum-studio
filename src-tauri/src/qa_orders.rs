@@ -13,11 +13,19 @@ pub(super) fn fixture(value: &Value) -> Res<Value> {
             serde_json::from_reader(knowledge::file(&input)?).map_err(msg)
         }
         Some("count") => Ok(json!(JOBS.lock().map_err(|_| BAD)?.len())),
-        Some("empty" | "signed_out" | "normal" | "unknown") => {
+        Some(
+            "empty" | "signed_out" | "normal" | "unknown" | "switched" | "failed" | "ambiguous"
+            | "wrong_cost" | "no_spec",
+        ) => {
             *STATE.lock().map_err(|_| BAD)? = match value.as_str() {
                 Some("empty") => 1,
                 Some("signed_out") => 2,
                 Some("unknown") => 3,
+                Some("switched") => 4,
+                Some("failed") => 5,
+                Some("ambiguous") => 6,
+                Some("wrong_cost") => 7,
+                Some("no_spec") => 8,
                 _ => 0,
             };
             Ok(Value::Null)
@@ -28,6 +36,11 @@ pub(super) fn fixture(value: &Value) -> Res<Value> {
 pub fn official(args: &[&str]) -> Res<Value> {
     let state = *STATE.lock().map_err(|_| BAD)?;
     let mut jobs = JOBS.lock().map_err(|_| BAD)?;
+    let video = case() != "orders";
+    let store = folder().map_err(msg)?.join("local-receipts.json");
+    if video && jobs.is_empty() && store.is_file() {
+        *jobs = serde_json::from_reader(knowledge::file(&store)?).map_err(msg)?;
+    }
     let option = |flag: &str| -> Res<&str> {
         args.windows(2)
             .find(|p| p[0] == flag)
@@ -40,23 +53,35 @@ pub fn official(args: &[&str]) -> Res<Value> {
         ["auth", "status"] => {
             json!({"loggedIn":state!=2,"profile":"qa-local","expiresAt":"fixture"})
         }
-        ["auth", "account"] => json!({"userId":1,"availableCredits":if state==1{"1.9"}else{"12"}}),
+        ["auth", "account"] => {
+            json!({"userId":if state==4{2}else{1},"availableCredits":if state==1{"1.9"}else{"12"}})
+        }
         ["version"] => json!({"edition":"public","version":"격리 시험"}),
         ["schema"] => {
             json!({"subcommands":[{"name":"auth"},{"name":"model"},{"name":"node"},{"name":"operation"}]})
+        }
+        ["model", "local-fixture", "--type", "video"] if video => {
+            json!({"matchKind":"exact_key","matches":[{"kind":"generation","resourceType":"video","generation":{"model":"local-fixture","mode":"t2v","generationKind":"sample"}}]})
         }
         ["model", "list", "--type", kind] => {
             json!({"items":[{"type":kind,"model":"local-fixture"}]})
         }
         ["node", "show", ..] => {
             let id = node()?;
-            let rows = jobs
+            let mut rows = jobs
                 .iter()
                 .filter(|v| v.0 == id)
                 .map(|j| json!({"submitId":j.1,"resourceId":resource(&j.1),"creditsAmount":2}))
                 .collect::<Vec<_>>();
-            let generation = json!({"model":"local-fixture","prompt":"격리 시험","ratio":"16:9","outputCount":1,"references":[],"promptParts":[]});
-            json!({"draftVersion":1,"nodes":[{"node":{"nodeId":id,"type":"image","generation":generation,"resources":rows,"executionDependencyNodeIds":[],"upstreamNodeIds":[]}}]})
+            if state == 6 && !rows.is_empty() {
+                rows.push(rows[0].clone())
+            }
+            let generation = if video {
+                json!({"model":"local-fixture","prompt":"격리 시험","ratio":"9:16","outputCount":1,"mode":"t2v","durationSeconds":4,"resolution":"480p","references":[],"promptParts":[]})
+            } else {
+                json!({"model":"local-fixture","prompt":"격리 시험","ratio":"16:9","outputCount":1,"references":[],"promptParts":[]})
+            };
+            json!({"draftVersion":1,"nodes":[{"node":{"nodeId":id,"type":if video{"video"}else{"image"},"generation":generation,"resources":rows,"executionDependencyNodeIds":[],"upstreamNodeIds":[]}}]})
         }
         ["node", "quote", ..] => {
             json!({"draftVersion":1,"totalMaxCredits":2,"items":[{"nodeId":node()?,"maxCredits":2}],"consumptionSubject":"local","confirmationRequired":true,"confirmable":true})
@@ -74,13 +99,26 @@ pub fn official(args: &[&str]) -> Res<Value> {
                 return Err(BAD.into());
             }
             jobs.push((id.into(), submit.into()));
+            if video {
+                let mut out = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&store)
+                    .map_err(msg)?;
+                serde_json::to_writer(&mut out, &*jobs).map_err(msg)?;
+            }
             if state == 3 {
                 return Err(BAD.into());
             }
             json!({"items":[{"nodeId":id,"submitId":submit,"state":"submitted"}],"consumptionSubject":"local"})
         }
         ["operation", "status", submit, ..] if jobs.iter().any(|j| &j.1 == submit) => {
-            json!({"operationRef":submit,"state":"succeeded","resources":[{"resourceId":resource(submit),"state":"succeeded"}]})
+            json!({"operationRef":submit,"state":if state==5{"failed"}else{"succeeded"},"resources":[{"resourceId":resource(submit),"state":"succeeded"}]})
+        }
+        ["resource", "get", id, ..]
+            if video && state != 8 && jobs.iter().any(|j| resource(&j.1) == *id) =>
+        {
+            json!({"resourceId":id,"type":"video","status":"succeeded","generationKind":"sample","creditsAmount":if state==7{3}else{2},"video":{"resolution":"480p","width":432,"height":768,"fps":24,"durationSeconds":4}})
         }
         ["resource", "download", id, ..] => {
             let name = &jobs.iter().find(|j| resource(&j.1) == *id).ok_or(BAD)?.0;

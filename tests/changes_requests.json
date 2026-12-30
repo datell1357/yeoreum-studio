@@ -1,0 +1,30 @@
+{
+  "inspect": {"op":"take","request":{"kind":"inspect","id":"$id"}},
+  "load": {"op":"changes","request":{"kind":"load","id":"$id","proof":"$proof"}},
+  "scan": {
+    "op":"changes",
+    "request":{
+      "kind":"scan","id":"$id","proof":"$proof","rev":0,
+      "settings":{
+        "category":"face","start":0,"end":24,"reference":0,
+        "threshold":25,"region":[0,0,50,100],
+        "labels":{"source":"controlled","ranges":[[5,10],[12,15]]}
+      }
+    }
+  },
+  "mark": {
+    "op":"changes",
+    "request":{"kind":"mark","id":"$id","proof":"$proof","rev":1,"run":"$run","frame":5,"decision":"allow"}
+  },
+  "motion": {
+    "op":"changes",
+    "request":{
+      "kind":"scan","id":"$id","proof":"$proof","rev":2,
+      "settings":{
+        "category":"motion","start":0,"end":24,"expected":12,"tolerance":2,
+        "threshold":25,"region":[0,0,50,100],
+        "labels":{"source":"controlled","ranges":[[5,6]]}
+      }
+    }
+  }
+}

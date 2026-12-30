@@ -4,8 +4,8 @@ import { join, relative } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import assert from 'node:assert/strict'
 const run = process.argv[2]
-assert(/^P3-s5[a-z0-9]+$/.test(run))
-const old = realpathSync('_검수/앱-' + (run.startsWith('P3-s5tail') ? 'P3-s4tail30' : 'P3-s4cmp30'))
+assert(/^P3-s[56][a-z0-9]+$/.test(run))
+const old = realpathSync('_검수/앱-' + (/^P3-s[56]tail/.test(run) ? 'P3-s4tail30' : 'P3-s4cmp30'))
 const base = join(realpathSync('_검수'), '앱-' + run)
 assert(!existsSync(base))
 for (const file of ['studio.sqlite', 'studio.sqlite-wal', 'studio.sqlite-shm', '봄날 작업실'])
@@ -36,7 +36,7 @@ db.exec('COMMIT')
 console.log(query('select count(*) n from takes where is_locked=1'))
 db.close()
 const dir = join(remap(project.work_dir), '03_테이크')
-if (!run.startsWith('P3-s5tail')) {
+if (!/^P3-s[56]tail/.test(run)) {
   copyFileSync('_검수/비교평가_20261230/Shoty/같은컷.mp4', join(dir, '촬영 시험.mp4'), 1)
   copyFileSync(join(dir, '인사 & 손짓.mp4'), join(dir, '이름을 바꾼 테이크.mp4'), 1)
 }

@@ -318,12 +318,23 @@ pub(crate) fn accepted(
     })
 }
 
+#[cfg(any(test, feature = "app-qa"))]
 pub(crate) fn settle(
     db: &mut Connection,
     project: &str,
     owner: &str,
     request: &str,
     actual: &str,
+) -> Res<()> {
+    settle_with(db, project, owner, request, actual, |_| Ok(()))
+}
+pub(crate) fn settle_with(
+    db: &mut Connection,
+    project: &str,
+    owner: &str,
+    request: &str,
+    actual: &str,
+    record: impl FnOnce(&Connection) -> Res<()>,
 ) -> Res<()> {
     let owner = key("owner", owner)?;
     let id = key("request", request)?;
@@ -333,7 +344,7 @@ pub(crate) fn settle(
         };
         let actual = units(actual)?;
         if entry.actual == Some(actual) {
-            return Ok(());
+            return record(db);
         }
         if entry.actual.is_some() || actual > entry.maximum {
             return Err(CONFLICT.into());
@@ -343,7 +354,7 @@ pub(crate) fn settle(
             params![actual, entry.request],
         )
         .map_err(storage_error)?;
-        Ok(())
+        record(db)
     })
 }
 

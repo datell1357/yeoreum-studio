@@ -23,6 +23,7 @@ import { addScene, listScenes, secs, total } from './production'
 import { Sheets, SheetPanel, useSheetDrop } from './Sheets'
 import { DirectPanel } from './DirectPanel'
 import { PromptWorkspace, PromptPanel } from './Prompts'
+import { RevisionReview } from './ReviewActions'
 import { Tools } from './Tools'
 import './workspace.css'
 
@@ -242,7 +243,10 @@ export function ProductionMain() {
         ) : phase === 3 ? (
           <Direct />
         ) : phase === 5 ? (
-          <Review key={row.shot.id} />
+          <>
+            <Review key={row.shot.id} />
+            <RevisionReview />
+          </>
         ) : phase === 6 ? (
           <Assembly key={active.id} />
         ) : (

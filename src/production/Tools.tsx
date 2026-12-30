@@ -1,10 +1,14 @@
-import { useState, useRef, useEffect } from 'react'
+import { Suspense, lazy, useState, useRef, useEffect } from 'react'
 import { CheckCircle2, Plug, RefreshCw, ShieldCheck } from 'lucide-react'
 import { useStudio } from '../workbench'
 import { useSession } from './session'
-import { WebBridge } from './WebBridge'
+import { secs, total, rawOf } from './production'
 import { pad, isWeb, roles, targets, type Shot, type Sheet, type Stored } from './production'
 import { Group, Pick, Text } from './controls'
+
+const WebBridge = lazy(() => import('./WebBridge').then((m) => ({ default: m.WebBridge })))
+const GenerationJobs = lazy(() => import('./GenerationJobs').then((m) => ({ default: m.GenerationJobs })))
+const LocalVideo = lazy(() => import('./LocalVideo').then((m) => ({ default: m.LocalVideo })))
 
 type Status = {
   ready: boolean
@@ -20,7 +24,6 @@ type Status = {
   test?: boolean
   bound?: boolean
   canBind?: boolean
-  pending?: { submit: string; node: string; ceiling: number }[]
 }
 type Diagnostic = { width: number; height: number; bytes: number; hash: string; ms: number; job: string }
 type Quote = { video: boolean; ceiling: number; quote: string; model: string; item: string; count: number }
@@ -67,6 +70,15 @@ export function Target() {
 }
 export function Tools() {
   const { shot } = useSession()
+  return (
+    <Suspense fallback={<p className="p-sub">제작 도구 불러오는 중</p>}>
+      <ToolsForTarget key={shot.id + '/' + shot.platform + '/' + isWeb(shot)} />
+      <LocalVideo />
+    </Suspense>
+  )
+}
+function ToolsForTarget() {
+  const { shot } = useSession()
   if (isWeb(shot))
     return (
       <>
@@ -74,6 +86,7 @@ export function Tools() {
           <Target />
         </Group>
         <WebBridge key={shot.id + '/' + shot.platform} />
+        <GenerationJobs />
       </>
     )
   return <Connection key={shot.id + '/' + shot.platform} target={shot.platform} />
@@ -118,10 +131,6 @@ function Connection({ target }: { target: Shot['platform'] }) {
       setReport(null)
       const data = await call<Status>('status', { target })
       set(data)
-      if (data.pending?.length) {
-        recover(data.pending[0].submit)
-        receive(null)
-      }
       if (data.models?.length) pick(data.models[0])
     })
   }
@@ -153,7 +162,8 @@ function Connection({ target }: { target: Shot['platform'] }) {
   useEffect(() => {
     allowRetry(false)
     setAlternate('')
-  }, [epoch, version, remote, node])
+    review(null)
+  }, [epoch, version, remote, node, rev, dirty])
   useEffect(() => {
     if (!watch) return
     if (watch.epoch !== epoch) {
@@ -188,15 +198,13 @@ function Connection({ target }: { target: Shot['platform'] }) {
         } else {
           track(null)
           const ctx = current.current
-          if (ctx.info)
-            set({ ...ctx.info, pending: ctx.info.pending?.filter((j) => j.submit !== row.submit) })
           if (row.take && !ctx.dirty && !ctx.busy && ctx.epoch === order.epoch && ctx.version === version)
             ctx.reviewTake(row.take)
           else
             notice(
               row.image
                 ? '받은 시트를 검수에서 확인하세요.'
-                : '영상은 03_테이크에 저장한 뒤 검수에서 등록하세요.'
+                : '영상은 03_테이크에 저장한 뒤 수령 목록에서 연결하세요.'
             )
         }
       } catch (e) {
@@ -215,17 +223,6 @@ function Connection({ target }: { target: Shot['platform'] }) {
       clearTimeout(timer)
     }
   }, [watch, epoch])
-  function collect() {
-    let id = ''
-    void job('공식 시트를 확인하는 중', async () => {
-      const receipt = await call<{ id: string }>('collect', { submit, approved: true })
-      await refresh()
-      id = receipt.id
-      await syncBudget()
-    }).then(() => {
-      if (id) reviewTake(id)
-    })
-  }
   function produce() {
     if (!epoch || budget?.stopped || !canRun) return
     void job('견적 확인 및 제출 중', async () => {
@@ -290,6 +287,48 @@ function Connection({ target }: { target: Shot['platform'] }) {
           setVersions((await query<Stored>({ op: 'load' })).versions)
           setTab('버전')
           notice('새 시트를 작품 에셋과 해당 버전에 연결했습니다.')
+        }),
+    })
+  }
+  const seconds = secs(total(shot.cuts))
+  const video = shot.model === 'seedance_2.5_draft' && !!info?.videos?.includes(shot.model)
+  const draftBlocked =
+    shot.refs.length || shot.branch
+      ? '참조와 수정 이력은 브라우저 확장으로 전달하세요.'
+      : seconds < 4 || seconds > 30 || !Number.isInteger(seconds)
+        ? '초안은 4초에서 30초까지 1초 단위로 저장하세요.'
+        : ''
+  function prepare() {
+    if (!canRun || !video || draftBlocked || !remote) return
+    modal({
+      kind: 'confirm',
+      title: '영상 초안을 한 건 저장할까요?',
+      note:
+        'Dreamina · ' +
+        remote +
+        '\n' +
+        shot.model +
+        ' · 480p 드래프트 · ' +
+        seconds +
+        '초 · ' +
+        shot.aspect +
+        ' · v' +
+        pad(versions[0].number) +
+        '\n원문만 전송합니다. 생성과 결제는 진행하지 않습니다.\n\n' +
+        rawOf(shot),
+      action: '초안 한 건 저장',
+      run: () =>
+        void job('초안 저장 확인 중', async () => {
+          review(null)
+          const draft = await call<{ node: string }>('prepare', {
+            rev,
+            version,
+            remote,
+            exceptions,
+            approved: true,
+          })
+          setNode(draft.node)
+          notice('초안을 확인했습니다. 저장된 노드의 견적을 확인하세요.')
         }),
     })
   }
@@ -373,7 +412,8 @@ function Connection({ target }: { target: Shot['platform'] }) {
             )}
             {info.ready && target === 'newtake' && (
               <p>
-                도구 {info.tools}개 · {info.bound ? '프로젝트 확인됨' : '준비 확인 완료'}
+                도구 {info.tools}개 · {info.bound ? '프로젝트 확인됨' : '준비 확인 완료'} · 입력·제출·회수
+                미지원
               </p>
             )}
             {info.ready && target === 'local' && (
@@ -460,7 +500,7 @@ function Connection({ target }: { target: Shot['platform'] }) {
       )}
       {target === 'dreamina' && info?.ready && (
         <>
-          <Group title="저장된 노드 한 건">
+          <Group title="Dreamina 초안과 견적">
             <select
               value={shot.model}
               aria-label="공개 모델"
@@ -476,24 +516,35 @@ function Connection({ target }: { target: Shot['platform'] }) {
                 <option key={m}>{m}</option>
               ))}
             </select>
-            <p>
-              원문, 모델과 비율이 일치하는 단일 출력 노드를 사용합니다. 참조 전송은 지원하지 않습니다. 영상은
-              480p 드래프트만 지원합니다. 샘플은 최대 7일간 보관되며 만료 후 최종 영상 생성에 사용할 수
-              없습니다.
-            </p>
+            <p>한 번에 한 건씩 진행합니다. 영상은 480p 드래프트로 저장되고 최대 7일간 보관됩니다.</p>
             <Text
               label="프로젝트 UUID"
               value={remote}
               change={(v) => {
-                bind(v)
+                bind(v.trim())
+                setNode('')
                 review(null)
               }}
             />
+            {video && (
+              <>
+                <p>
+                  {shot.aspect} · {seconds}초 · 참조 {shot.refs.length}개
+                </p>
+                {draftBlocked ? (
+                  <p className="p-warn">{draftBlocked}</p>
+                ) : (
+                  <button className="btn" onClick={prepare} disabled={!canRun || !remote || !!watch}>
+                    영상 초안 저장
+                  </button>
+                )}
+              </>
+            )}
             <Text
               label="노드 ID"
               value={node}
               change={(v) => {
-                setNode(v)
+                setNode(v.trim())
                 review(null)
               }}
             />
@@ -566,7 +617,7 @@ function Connection({ target }: { target: Shot['platform'] }) {
             )}
             {!epoch && quote && (
               <>
-                <p>
+                <p className="quoted-cost" role="status">
                   {quote.model} · {quote.count}건 · 최대 {quote.ceiling} 크레딧
                 </p>
                 <button className="btn primary" onClick={run} disabled={!canRun}>
@@ -575,60 +626,16 @@ function Connection({ target }: { target: Shot['platform'] }) {
               </>
             )}
           </Group>
-          <Group title="이미 제출한 요청">
-            {info.pending?.map((j) => (
-              <button
-                key={j.submit}
-                className="btn"
-                title={j.submit}
-                onClick={() => {
-                  recover(j.submit)
-                  receive(null)
-                }}
-              >
-                정산 대기 · {j.node} · 최대 {j.ceiling} 크레딧
-              </button>
-            ))}
-            <Text
-              label="접수 번호"
-              value={submit}
-              change={(v) => {
-                recover(v)
-                receive(null)
-              }}
-            />
-            <button
-              className="btn"
-              disabled={!submit || !!watch}
-              onClick={() =>
-                job('상태 확인 중', async () => {
-                  const r = await call<Result>('status_of', { submit })
-                  receive(r)
-                  if (r.settled != null)
-                    set({ ...info, pending: info.pending?.filter((j) => j.submit !== submit) })
-                  update(await send({ type: 'snapshot' }))
-                })
-              }
-            >
-              결과 조회
-            </button>
-            {result?.settled != null && result.submit === submit && result.image === true && (
-              <button className="btn primary" disabled={!!busy || !!watch} onClick={collect}>
-                시트 수령 및 검수
-              </button>
-            )}
-            {result?.settled != null && result.image === false && (
-              <p>영상은 작품의 03_테이크에 저장한 뒤 검수에서 등록하세요.</p>
-            )}
-            {result && (
+          {submit && watch && (
+            <Group title="자동 조회">
               <p>
-                {result.state} · {result.results ?? 0}개 ·{' '}
-                {result.settled == null ? '정산 대기' : result.settled + ' 크레딧 정산'}
+                {result?.state === 'submitted' ? '접수됨' : '진행 확인 중'} · {submit}
               </p>
-            )}
-          </Group>
+            </Group>
+          )}
         </>
       )}
+      <GenerationJobs tracking={!!watch} refresh={submit} />
       {info?.ready && !canRun && target !== 'newtake' && (
         <Group title="제출 전 확인">
           <p>현재 대상을 검사하고 같은 내용의 발행본을 선택하세요.</p>

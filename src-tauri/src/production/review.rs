@@ -233,6 +233,26 @@ fn checked_proof(
     Ok(evidence)
 }
 
+// Changes are annotations on the result strip. They never grant edit or tail access.
+pub(super) fn change_strip(
+    db: &Connection,
+    w: &Workspace,
+    project: &str,
+    id: &str,
+    proof: &str,
+) -> Res<(PathBuf, Vec<String>)> {
+    let take = Take::get(db, w, project, id)?;
+    let meta = metadata(db, project, id)?;
+    if take.kind != "video" || meta["proof"] != proof || !digest(proof) {
+        return Err(INVALID_PROOF.into());
+    }
+    take.source(db, w, project)?;
+    let mut evidence = Evidence::load(&w.locate(db, Some(project))?, meta)?;
+    evidence.matches(&take)?;
+    let strip = serde_json::from_value(evidence.hashes["s"].take()).map_err(msg)?;
+    Ok((evidence.dir, strip))
+}
+
 #[cfg(feature = "app-qa")]
 pub(super) fn validate_proof(
     db: &Connection,

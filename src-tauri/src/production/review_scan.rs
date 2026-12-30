@@ -13,9 +13,19 @@ fn flat(pixels: &[u8]) -> bool {
             .all(|p| p == first || (p[3] == 0 && first[3] == 0))
 }
 
-fn tenth(n: usize) -> usize {
+pub(super) fn tenth(n: usize) -> usize {
     (n * 24 + 5) / 10
 }
+
+pub(super) fn strip_bytes(dir: &Path, strip: &[String], i: usize) -> Res<Vec<u8>> {
+    let hash = strip.get(i).ok_or(INVALID)?;
+    let bytes = read_blob(&resolve(dir, &format!("s{i:05}.png"))?, 256 << 10)?;
+    if ws::sha(&bytes) != *hash {
+        return Err("검수 표본이 달라졌습니다. 프레임을 다시 추출하세요.".into());
+    }
+    Ok(bytes)
+}
+
 fn packet(bytes: &[u8]) -> Res<bool> {
     // Only FFmpeg's bounded strip images enter this decoder.
     let image =
@@ -33,10 +43,7 @@ pub(super) fn inspect(dir: &Path, left: usize, strip: &[String], video: bool) ->
         return Err(STALE.into());
     }
     for i in (0..).map(tenth).take_while(|i| *i < n) {
-        let bytes = read_blob(&resolve(dir, &format!("s{i:05}.png"))?, 256 << 10)?;
-        if ws::sha(&bytes) != strip[i] {
-            return Err(STALE.into());
-        }
+        let bytes = strip_bytes(dir, strip, i)?;
         if packet(&bytes)? {
             blank.push(i)
         }

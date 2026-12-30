@@ -11,8 +11,10 @@ pub mod timeline;
 #[cfg(feature = "app-qa")]
 pub(crate) use takes::integrity;
 mod feedback;
+mod localvideo;
 pub mod previs;
 mod review;
+mod review_changes;
 mod review_scan;
 mod versions;
 use crate::{
@@ -105,6 +107,12 @@ pub enum Task {
     },
     Take {
         request: takes::Request,
+    },
+    LocalVideo {
+        request: localvideo::Request,
+    },
+    Changes {
+        request: review_changes::Request,
     },
     Connect {
         request: connectors::Request,
@@ -300,6 +308,23 @@ impl Backend {
                 })
             }
             Take { request } => self.take(app, profile, project, request),
+            Changes { request } => self.changes(app, profile, project, request),
+            // Reading the two queues while opening the Tools panel must never
+            // compete with a provider operation or with each other.
+            LocalVideo {
+                request: request @ localvideo::Request::List {},
+            } => self.local_video(app, profile, project, request),
+            Connect {
+                request: request @ connectors::Request::Jobs,
+            } => self.connect(app, profile, project, request),
+            LocalVideo { request } => {
+                let _guard = self
+                    .producer
+                    .try_lock()
+                    .map_err(|_| "이미 연결 작업을 처리 중입니다.")?;
+                scope(profile)?;
+                self.local_video(app, profile, project, request)
+            }
             Connect { request } => {
                 let _guard = self
                     .producer

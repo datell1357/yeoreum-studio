@@ -24,7 +24,17 @@ pub fn background_context(mut context: tauri::Context<tauri::Wry>) -> tauri::Con
 #[path = "qa_orders.rs"]
 pub mod orders;
 pub fn local_orders() -> bool {
-    case() == "orders"
+    matches!(
+        case().as_str(),
+        "orders" | "s6receipt" | "s6resume" | "s6linked"
+    )
+}
+pub fn live_canvas() -> Option<String> {
+    if case() != "s6live" {
+        return None;
+    }
+    let id = env::var("STUDIO_QA_CANVAS").ok()?;
+    uuid::Uuid::parse_str(&id).ok().map(|v| v.to_string())
 }
 fn case() -> String {
     env::var("STUDIO_QA_CASE").unwrap_or_default()
@@ -60,6 +70,17 @@ pub fn folder() -> io::Result<PathBuf> {
                 | "modes"
                 | "disarmed"
                 | "orders"
+                | "s6live"
+                | "s6receipt"
+                | "s6resume"
+                | "s6linked"
+                | "s6local"
+                | "s6restore"
+                | "s6changes"
+                | "s6marks"
+                | "s6revision"
+                | "s6external"
+                | "s6probe"
                 | "recheck"
                 | "editupgrade"
                 | "editprep"
@@ -144,7 +165,7 @@ pub fn page(web: &Webview<tauri::Wry>, event: &PageLoadPayload<'_>) {
         std::thread::sleep(Duration::from_secs(
             if matches!(case().as_str(), "editlong" | "editscale") {
                 3600
-            } else if case().starts_with("edit") {
+            } else if case().starts_with("edit") || case().starts_with("s6") {
                 360
             } else {
                 160
@@ -154,8 +175,9 @@ pub fn page(web: &Webview<tauri::Wry>, event: &PageLoadPayload<'_>) {
         handle.exit(2);
     });
     let script = format!(
-        "window.__studioCase={};\n{}\n{}\n{}\n{}",
+        "window.__studioCase={};\n{}\n{}\n{}\n{}\n{}",
         json!(case()),
+        include_str!("../../tests/generation-qa.js"),
         include_str!("../../tests/production-qa.js"),
         include_str!("../../tests/review-qa.js"),
         include_str!("../../tests/timeline-qa.js"),
@@ -224,6 +246,10 @@ pub async fn verify(window: WebviewWindow, op: String, value: Value) -> Res<Valu
                 &project,
                 value.as_str().ok_or("테이크 필요")?,
             );
+        }
+        "live_canvas" if case() == "s6live" => return Ok(json!(live_canvas())),
+        "order_fixture" if live_canvas().is_some() && value == "scene" => {
+            return orders::fixture(&value)
         }
         "order_fixture" if local_orders() => return orders::fixture(&value),
         "local_ledger" if case() == "modes" => {

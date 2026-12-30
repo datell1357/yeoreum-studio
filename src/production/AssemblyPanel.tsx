@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
@@ -46,6 +46,8 @@ import {
 
 import { CueEditor } from './CueEditor'
 import { EffectsPanel } from './EffectsPanel'
+import { RevisionPlan } from './RevisionPlan'
+import { speechWindow } from './revision'
 export type Panel = '편집' | '대사' | '자막' | '효과' | '출력'
 type Props = {
   catalog: Catalog
@@ -140,25 +142,38 @@ function SpeechPanel({
   clip,
   source,
   position,
+  startHere,
   patch,
   seek,
 }: {
   clip: Clip
   source: Source
   position: number
+  startHere: boolean
   patch: Update
   seek: (n: number) => void
 }) {
-  const [part, set] = useState<Patch | null>(null)
   const [recording, custom] = useState(false)
   const [selection, select] = useState('')
-  const problem = part ? (recording && !part.sound ? '교체할 녹음을 고르세요.' : checkPatch(clip, part)) : ''
-  function begin() {
-    const start = Math.max(clip.start, Math.min(position, clip.end - 1))
+  const { start, end, existing } = speechWindow(clip, position)
+  function draft(): Patch {
     const word = (selection || clip.script).trim().slice(0, 300)
     const reading =
       word === source.speech?.script && source.speech.reading ? source.speech.reading : readingOf(word)
-    set({ start, end: clip.end, word, reading: reading.slice(0, 300), sound: null })
+    return { start, end: existing ? clip.end : end, word, reading: reading.slice(0, 300), sound: null }
+  }
+  const [part, set] = useState<Patch | null>(() =>
+    startHere && !existing && clip.script.trim() ? draft() : null
+  )
+  const problem = !part
+    ? ''
+    : part.start < source.first || part.end > source.frames
+      ? '확인한 원본 구간 안에서만 교체할 수 있습니다.'
+      : recording && !part.sound
+        ? '교체할 녹음을 고르세요.'
+        : checkPatch(clip, part)
+  function begin() {
+    set(draft())
     custom(false)
   }
   return (
@@ -190,6 +205,7 @@ function SpeechPanel({
           <div className="row patch-row" key={p.start}>
             <button
               className="truncate"
+              data-patch-start={p.start}
               onClick={() => seek(p.start)}
               title={p.word + ' → ' + (p.sound?.rel ?? p.reading)}
             >
@@ -491,6 +507,22 @@ export function AssemblyPanel(props: Props) {
   const { panel, setPanel, hit, source, catalog, assembly, change, move, replace, seek } = props
   const { busy, move: go } = useSession()
   const clip = hit?.clip
+  const scroll = useRef<HTMLDivElement>(null)
+  const [startHere, setStartHere] = useState(false)
+  function focusControl(selector: string) {
+    const control = scroll.current?.querySelector<HTMLElement>(selector)
+    control?.focus({ preventScroll: true })
+    control?.scrollIntoView({ block: 'center' })
+  }
+  useLayoutEffect(() => {
+    if (!startHere || !hit) return
+    focusControl(
+      hit.clip.script.trim()
+        ? `[data-patch-start="${hit.source}"], input[aria-label="바꿀 말"]`
+        : 'textarea[aria-label="클립 대사"]'
+    )
+    setStartHere(false)
+  }, [startHere, hit])
   const range = source && clip ? trimRange(clip, source) : null
   const patch: Update = (fn, group = '') => {
     if (hit) change((v) => fn(v.clips[hit.index]), group ? 'clip/' + hit.index + '/' + group : '')
@@ -503,7 +535,7 @@ export function AssemblyPanel(props: Props) {
         choose={setPanel}
         label="타임라인 설정"
       />
-      <div className="p-scroll" key={panel}>
+      <div className="p-scroll" key={panel} ref={scroll}>
         <fieldset disabled={!!busy}>
           {!hit || !clip ? (
             <Group title="확정 영상">
@@ -590,6 +622,19 @@ export function AssemblyPanel(props: Props) {
               </Group>
               {panel === '편집' && source && range && (
                 <>
+                  <RevisionPlan
+                    hit={hit}
+                    source={source}
+                    trim={() => {
+                      seek(hit.start + hit.source - clip.start)
+                      focusControl('input[aria-label="시작"]')
+                    }}
+                    speech={(start) => {
+                      seek(hit.start + start - clip.start)
+                      setStartHere(true)
+                      setPanel('대사')
+                    }}
+                  />
                   <Group
                     title="원본 트림"
                     extra={
@@ -633,7 +678,7 @@ export function AssemblyPanel(props: Props) {
                     <div className="row between">
                       <button
                         className="link-btn"
-                        disabled={hit.source > range.latestStart}
+                        disabled={hit.source < range.min || hit.source > range.latestStart}
                         onClick={() => patch((c) => (c.start = hit.source))}
                       >
                         현재부터
@@ -641,7 +686,7 @@ export function AssemblyPanel(props: Props) {
                       <span className="p-sub mono">{hit.source} f</span>
                       <button
                         className="link-btn"
-                        disabled={hit.source + 1 < range.earliestEnd}
+                        disabled={hit.source + 1 < range.earliestEnd || hit.source >= range.max}
                         onClick={() => patch((c) => (c.end = hit.source + 1))}
                       >
                         현재까지
@@ -694,6 +739,7 @@ export function AssemblyPanel(props: Props) {
                   source={source}
                   clip={clip}
                   position={hit.source}
+                  startHere={startHere}
                   patch={patch}
                   seek={(n) => seek(hit.start + n - clip.start)}
                 />

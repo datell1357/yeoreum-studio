@@ -319,6 +319,20 @@ pub(super) fn register(
     info: &media::Info,
     adapter: &str,
 ) -> Res<Value> {
+    register_with(db, w, project, version, rel, info, adapter, |_, _| Ok(()))
+}
+// Receipt and result must appear together even if the process exits.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn register_with(
+    db: &mut Connection,
+    w: &Workspace,
+    project: &str,
+    version: &str,
+    rel: &str,
+    info: &media::Info,
+    adapter: &str,
+    on_insert: impl FnOnce(&Connection, &str) -> Res<()>,
+) -> Res<Value> {
     versions::snapshot(db, w, project, version)?;
     let receipt = report(db, project, version)?;
     let (scene, model, number): (String, String, u32) = db
@@ -374,6 +388,7 @@ pub(super) fn register(
         &data,
         Some(&info.hash),
     )?;
+    on_insert(&tx, &id)?;
     tx.commit().map_err(msg)?;
     Ok(data)
 }
