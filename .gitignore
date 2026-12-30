@@ -1,0 +1,12 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+*.sqlite*
+.env*
+.taste-skill/
+_작업/
+_검수/
+_워크트리/
+.DS_Store
+_문서/규칙팩/
