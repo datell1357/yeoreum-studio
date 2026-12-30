@@ -81,7 +81,7 @@ pub fn list(db: &Connection, project: &str) -> Res<Vec<Value>> {
         let report = parsed(12)?;
         versions.push(json!({"id":id,"scene":text(1)?,"number":r.get::<_,i64>(2).map_err(msg)?,"mode":text(3)?,
             "fields":parsed(4)?,"raw":text(5)?,"model":text(6)?,"platform":text(7)?,"delta":parsed(8)?,"summary":text(9)?,
-            "refs":parsed(10)?,"created":r.get::<_,i64>(11).map_err(msg)?,"file":report["file"],"results":results,"read":report["read"],"web":report["web"],"branch":report["branch"],"preview":report["preview"]}));
+            "refs":parsed(10)?,"created":r.get::<_,i64>(11).map_err(msg)?,"file":report["file"],"results":results,"read":report["read"],"web":report["web"],"branch":report["branch"],"preview":report["preview"],"speech":report["speech"]}));
     }
     Ok(versions)
 }
@@ -176,6 +176,7 @@ pub fn publish(
     receipt["stage"] = json!(scene.stamp);
     receipt["web"] = json!(draft::is_web(s));
     receipt["branch"] = s["branch"].clone();
+    receipt["speech"] = s["speech"].clone();
     takes::lineage(&tx, w, project, &scene.id, &receipt)?;
     let stamp = draft::output_stamp(s)?;
     let mut preview = storage::doc(&tx, project, &format!("previs/{}", scene.id))?["value"].clone();

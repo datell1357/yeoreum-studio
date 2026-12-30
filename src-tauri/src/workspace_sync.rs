@@ -55,6 +55,8 @@ pub struct Preferences {
     #[serde(default)]
     pub bins: BTreeMap<String, PathBuf>,
     #[serde(default)]
+    pub whisper_model: Option<PathBuf>,
+    #[serde(default)]
     pub disabled_rules: Vec<String>,
 }
 
@@ -175,6 +177,18 @@ pub fn make_profile(db: &Connection, input: Setup) -> Res<WorkspaceProfile> {
     check_roots(&profile)?;
     for item in profiles(db)? {
         let p = by_id(db, item["id"].as_str())?.ok_or("작업 공간을 다시 선택하세요.")?;
+        if let Some(dir) = &p.backup_dir {
+            if [
+                &profile.wiki_root,
+                &profile.assets_root,
+                &profile.works_root,
+            ]
+            .iter()
+            .any(|r| dir.starts_with(r) || r.starts_with(dir))
+            {
+                return Err("백업 폴더와 겹치지 않는 작업 공간을 선택하세요.".into());
+            }
+        }
         if p.name == profile.name {
             return Err("같은 이름의 작업 공간이 있습니다.".into());
         }

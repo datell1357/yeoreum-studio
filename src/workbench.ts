@@ -15,6 +15,7 @@ import type {
   Exception,
 } from './model'
 export type Dialog =
+  | { kind: 'schedule'; backup?: boolean; event?: string }
   | { kind: 'settings'; tab: SettingsTab }
   | { kind: 'create'; seed?: Partial<NewProject> }
   | { kind: 'file'; wiki: boolean; rule?: boolean }

@@ -20,6 +20,13 @@ window.reviewTest = async function ({
   esc,
   verify,
 }) {
+  if (scenario === 'bridge') {
+    await until(() => readyDoc() || $('.work-card'), '작품 또는 라이브러리')
+    if (!readyDoc()) {
+      const work=all('.work-card').find(card=>card.querySelector('.episode')?.textContent==='01화')
+      await click(work?.querySelector('.work-open'))
+    }
+  }
   await until(readyDoc, '검증 작업실 재시작')
   const profile = $('.studio').dataset.workspace
   const send = (action) => window.__TAURI_INTERNALS__.invoke('studio', { request: { profile, action } })

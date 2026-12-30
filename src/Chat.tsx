@@ -19,6 +19,7 @@ import {
 import { runAgent, type Proposal, type ConversationLine } from './agent-loop'
 import { dispatcher } from './agent-dispatch'
 import { useSession } from './production/session'
+import { editingOrder, isOrder } from './production/editing-orders'
 import { direction, directionsHelp, observeScene, quickReads } from './production/direction'
 import { current, cutAt, pad } from './production/production'
 import { insertDictation } from './dictation-text'
@@ -36,13 +37,14 @@ type Props = {
   dictate: number
 }
 const proposalNames = {
+  timeline_edit: '편집 제안',
   scene_edit: '제작 변경안',
   project_create: '작품 만들기',
   script_edit: '대본 초안',
   status_md_update: '상태 문서 수정',
 }
 export default function Chat({ visible, setVisible, reference, clearReference, dictate }: Props) {
-  const { state, active, send, doc, apply, draft, modal, fail, notice, titles } = useStudio()
+  const { state, active, send, doc, apply, draft, modal, fail, notice, titles, update } = useStudio()
   const studio = useSession()
   const editing = studio.phase > 1 && !!active
   const chatName = editing ? '제작 채팅' : '기획 채팅'
@@ -422,7 +424,73 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
       }
     }
   }
+  async function previewOrder(command: string, proposal?: Proposal) {
+    const editor = producer.current
+    const data = editor.latest.current
+    const plan = await editingOrder(command, editor)
+    if (
+      !alive.current ||
+      producer.current.latest.current !== data ||
+      producer.current.phase !== 6 ||
+      (proposal && proposal.scope !== plan.scope)
+    )
+      throw Error('타임라인이나 일정이 바뀌었습니다. 다시 요청하세요.')
+    modal({
+      kind: 'confirm',
+      title: plan.next
+        ? '편집판에 적용할까요?'
+        : plan.event
+          ? '일정을 추가할까요?'
+          : '이 편집판으로 실행할까요?',
+      note: plan.title,
+      action: plan.next ? '한 건 적용' : '실행',
+      run: () => {
+        void (async () => {
+          const session = producer.current
+          if (
+            !alive.current ||
+            session.latest.current !== data ||
+            session.flags.current.busy ||
+            session.phase !== 6
+          )
+            throw Error('편집 상태가 바뀌었습니다.')
+          const again = await editingOrder(command, session)
+          if (
+            !alive.current ||
+            producer.current.latest.current !== data ||
+            producer.current.phase !== 6 ||
+            producer.current.flags.current.busy ||
+            again.scope !== plan.scope
+          )
+            throw Error('편집 상태가 바뀌었습니다.')
+          if (again.next) {
+            session.edit((_, p) => (p.timeline = again.next))
+            respond(again.title + '\n편집판에 반영했습니다. ⌘Z로 되돌릴 수 있습니다.')
+          } else if (again.product) {
+            if (!session.deliverNow.current) throw Error('타임라인 불러오기를 기다리세요.')
+            session.deliverNow.current(again.product)
+            respond('실행을 요청했습니다. 결과는 타임라인에서 확인하세요.')
+          } else if (again.event) {
+            await session.job('일정 저장 중', async () => {
+              const result = await session.query<{ error: boolean }>({ op: 'schedule', request: again.event })
+              session.setBackupFailed(result.error)
+              update(await send({ type: 'snapshot' }))
+              respond('업로드 일정을 저장했습니다.')
+            })
+          }
+          if (!proposal) {
+            setText('')
+            setRefs([])
+          }
+        })().catch(fail)
+      },
+    })
+  }
   function localCommand(command: string, proposal?: Proposal) {
+    if (isOrder(command) || proposal?.tool === 'timeline_edit') {
+      void previewOrder(command, proposal).catch(fail)
+      return
+    }
     try {
       if (!editing || !studio.ready || studio.flags.current.busy)
         throw Error('제작 화면을 열고 진행 중인 작업을 마치세요.')
@@ -516,7 +584,7 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
     })
   }
   function proposal(p: Proposal) {
-    if (p.tool === 'scene_edit') {
+    if (p.tool === 'scene_edit' || p.tool === 'timeline_edit') {
       localCommand(p.text, p)
       return
     }
@@ -610,7 +678,7 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
                 <p>{p.text}</p>
                 <button className="btn" onClick={() => proposal(p)}>
                   <FilePenLine size={14} />
-                  {p.tool === 'scene_edit' ? '변경안 확인' : '초안 열기'}
+                  {p.tool === 'scene_edit' || p.tool === 'timeline_edit' ? '변경안 확인' : '초안 열기'}
                 </button>
               </details>
             ))}

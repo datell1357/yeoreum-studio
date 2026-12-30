@@ -5,7 +5,9 @@ mod draft;
 mod media;
 mod model;
 pub mod policy;
+mod schedule;
 mod takes;
+pub mod timeline;
 #[cfg(feature = "app-qa")]
 pub(crate) use takes::integrity;
 mod feedback;
@@ -40,6 +42,12 @@ const STALE: &str = "시트 원본이 변경되었거나 없습니다. 다시 �
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Task {
     Load,
+    Timeline {
+        request: timeline::Request,
+    },
+    Schedule {
+        request: schedule::Request,
+    },
     Save {
         rev: i64,
         body: Value,
@@ -109,6 +117,7 @@ impl Task {
             Task::Check { action, .. } => matches!(action, Operation::Inspect),
             Task::Connect { request } => request.allowed_in_qa(),
             Task::Reveal { .. } => false,
+            Task::Timeline { request } => request.allowed_in_qa(),
             _ => true,
         }
     }
@@ -220,6 +229,8 @@ impl Backend {
             })
         };
         match task {
+            Timeline { request } => self.timeline(app, owner, profile, project, request),
+            Schedule { request } => self.schedule(profile, project, request),
             Check {
                 rev,
                 action,
@@ -298,8 +309,18 @@ impl Backend {
                 self.connect(app, profile, project, request)
             }
             task => self.production_scope(Some(profile), project, |db, w| match task {
-                Load => draft::load(db, project),
-                Save { rev, body, board } => draft::save(db, w, project, rev, &body, &board),
+                Load => {
+                    schedule::automatic(db, w, project);
+                    let mut result = draft::load(db, w, project)?;
+                    result["backupFailed"] =
+                        json!(w.profile.backup_dir.is_some() && schedule::failed(db, project)?);
+                    Ok(result)
+                }
+                Save { rev, body, board } => {
+                    let next = draft::save(db, w, project, rev, &body, &board)?;
+                    schedule::automatic(db, w, project);
+                    Ok(next)
+                }
                 Reference { rel } => draft::reference(db, &w.profile, &rel),
                 Publish {
                     rev,

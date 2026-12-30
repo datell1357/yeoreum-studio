@@ -1,3 +1,4 @@
+import { Schedule } from './production/Schedule'
 import { useEffect, useState, type FormEvent } from 'react'
 import {
   AtSign,
@@ -734,6 +735,8 @@ export default function Dialogs({
   const { state, modal } = useStudio()
   const close = () => modal(null)
   switch (dialog.kind) {
+    case 'schedule':
+      return <Schedule backup={dialog.backup} event={dialog.event} />
     case 'create':
       return <Create seed={dialog.seed} created={created} />
     case 'file':

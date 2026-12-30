@@ -203,6 +203,28 @@ impl Backend {
         })
     }
 }
+pub(super) fn cut_frame(
+    db: &Connection,
+    w: &Workspace,
+    project: &str,
+    id: &str,
+    index: usize,
+    strip: bool,
+) -> Res<Value> {
+    let take = Take::get(db, w, project, id)?;
+    let meta = metadata(db, project, id)?;
+    if !take.locked
+        || take.status != "passed"
+        || take.kind != "video"
+        || meta["id"] != id
+        || meta["hash"] != take.hash
+    {
+        return Err(INVALID_PROOF.into());
+    }
+    let dir = directory(db, w, project, &meta)?;
+    let hashes = manifest(&dir, &meta)?;
+    media::image(&dir, if strip { "s" } else { "b" }, index, &hashes)
+}
 pub(super) fn images(
     db: &Connection,
     w: &Workspace,

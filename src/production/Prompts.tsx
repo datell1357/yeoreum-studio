@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Clipboard,
   Clock3,
+  AudioLines,
   FileCheck2,
   FolderOpen,
   History,
@@ -14,7 +15,8 @@ import {
   Undo2,
 } from 'lucide-react'
 import { useStudio } from '../workbench'
-import { Empty, IconButton } from '../ui'
+import { readingOf } from './timeline'
+import { Empty, IconButton, Modal } from '../ui'
 import { automatic, useSession } from './session'
 import {
   compile,
@@ -38,7 +40,99 @@ import { Board } from './SceneBoard'
 import { Still } from './DirectPanel'
 import './prompts.css'
 
+function SpeechEditor({ close }: { close: () => void }) {
+  const { shot, edit } = useSession()
+  const original = shot.cuts
+    .map((c) => c.dialogue.trim())
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+  const [script, setScript] = useState(shot.speech?.script ?? original)
+  const [reading, setReading] = useState(shot.speech?.reading ?? readingOf(original))
+  const [include, setInclude] = useState(false)
+  const target = shot.mode === 'raw' ? rawOf(shot) : shot.fields.audio_dialogue
+  const suggestion = readingOf(script)
+  const promptLine = '읽는 법 · ' + reading.trim()
+  const canAppend = !!reading.trim() && !target.includes(promptLine)
+  function apply() {
+    edit((s) => {
+      if (!script.trim()) delete s.speech
+      else s.speech = { script: script.trim(), reading: reading.trim() }
+      if (include && canAppend && script.trim()) {
+        const old = '읽는 법 · ' + (shot.speech?.reading ?? '').trim()
+        const content = target.split('\n').filter((v) => !shot.speech?.reading || v !== old)
+        const value = [...content, promptLine].join('\n').trim()
+        if (s.mode === 'raw') s.originals[rawKey(s)] = value
+        else s.fields.audio_dialogue = value
+      }
+    })
+    close()
+  }
+  return (
+    <Modal title="대사와 발음" close={close}>
+      <div className="dialog-main speech-form">
+        <label>
+          화면 대사
+          <input
+            aria-label="화면 대사"
+            value={script}
+            maxLength={600}
+            onChange={(e) => setScript(e.target.value)}
+            placeholder="발행판에 남길 대사"
+          />
+        </label>
+        <div className="row between">
+          <span>읽는 법</span>
+          <button
+            className="link-btn"
+            disabled={!script.trim() || reading === suggestion}
+            onClick={() => setReading(suggestion)}
+          >
+            발음 제안 적용
+          </button>
+        </div>
+        <input
+          aria-label="읽는 법"
+          maxLength={600}
+          value={reading}
+          onChange={(e) => setReading(e.target.value)}
+          placeholder="교정한 발음을 직접 입력할 수 있습니다."
+        />
+        <p className="muted note">
+          제안 · {suggestion || '같이 → 가치, 국물 → 궁물'}
+          <br />
+          자주 쓰는 발음만 제안합니다. 문맥에 맞는지 확인하세요.
+        </p>
+        <label className="row">
+          <input
+            type="checkbox"
+            checked={include && canAppend}
+            disabled={!canAppend}
+            onChange={(e) => setInclude(e.target.checked)}
+          />
+          {shot.mode === 'raw' ? '현재 모델의 원문' : '소리와 대사 블록'}에도 읽는 법 반영
+        </label>
+        <p className="muted note">
+          발행 후 06 타임라인에서 화면 대사로 자막을 만들고 필요한 구간의 발음만 바꿀 수 있습니다.
+        </p>
+      </div>
+      <div className="dialog-footer row">
+        <button className="btn" onClick={close}>
+          취소
+        </button>
+        <button
+          className="btn primary"
+          onClick={apply}
+          disabled={script.length > 600 || reading.length > 600 || (!script.trim() && !shot.speech)}
+        >
+          {!script.trim() && shot.speech ? '대사 연결 해제' : '대사 적용'}
+        </button>
+      </div>
+    </Modal>
+  )
+}
 function BlockEditor() {
+  const [speech, openSpeech] = useState(false)
   const { active, modal, notice, fail } = useStudio()
   const { shot, edit, field, setField, busy, move } = useSession()
   const raw = rawOf(shot)
@@ -80,6 +174,16 @@ function BlockEditor() {
         </div>
         <span className="p-sub">{raw.length.toLocaleString()}자</span>
         <span className="p-end" />
+        <button
+          className="btn"
+          onClick={() => openSpeech(true)}
+          disabled={!!busy}
+          title={shot.speech?.reading}
+        >
+          <AudioLines size={15} />
+          대사와 발음{shot.speech && <Check size={14} />}
+        </button>
+        {speech && <SpeechEditor key={shot.id} close={() => openSpeech(false)} />}
         <button className="btn" onClick={refresh} disabled={!!busy}>
           <RefreshCw size={14} />
           {shot.mode === 'raw' ? '블록에서 갱신' : '촬영값 불러오기'}
@@ -249,6 +353,8 @@ function VersionContent({ item: v }: { item: Version }) {
           s.web = v.web ?? false
           delete s.branch
           s.model = v.model
+          if (v.speech) s.speech = structuredClone(v.speech)
+          else delete s.speech
           s.fields = structuredClone(v.fields)
           s.originals[rawKey(s)] = v.raw
           s.mode = v.mode

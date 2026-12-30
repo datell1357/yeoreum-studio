@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
-export const root = realpathSync('_검수/3단계')
+export const root = realpathSync(process.env.STUDIO_QA_REPORT==='4'?'_검수/4단계':'_검수/3단계')
 export async function serve(handler) {
   const server = createServer(handler)
   server.listen(0, '127.0.0.1')

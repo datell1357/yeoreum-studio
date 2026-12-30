@@ -4,7 +4,7 @@ set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
 cd "$(dirname "$0")/.."
 root=$PWD
-work="$root/_작업/2단계/ffmpeg"
+work="$root/_작업/4단계/ffmpeg"
 dest="$root/src-tauri/media"
 version=9.0.3
 archive=ffmpeg-$version.tar.xz
@@ -21,6 +21,10 @@ printf '작업 폴더 %s\n' "$run"
 verify_archive() {
     printf '%s  %s\n' "$sha256" "$1" | shasum -a 256 -c -
 }
+if [[ ! -f $archive && -f "$root/_작업/로컬빌드/$archive" ]]; then
+    verify_archive "$root/_작업/로컬빌드/$archive"
+    cp -n "$root/_작업/로컬빌드/$archive" "$archive"
+fi
 if [[ ! -f $archive ]]; then
     curl -q --fail --silent --show-error --proto '=https' --connect-timeout 15 --max-time 150 \
         -o "$run/$archive" "https://ffmpeg.org/releases/$archive"
@@ -60,22 +64,25 @@ cd "$run/ffmpeg-$version"
 options=(
     --prefix=. --arch=arm64 --target-os=darwin --cc=clang
     --extra-cflags=-mmacosx-version-min=13.0
-    '--extra-ldflags=-mmacosx-version-min=13.0 -Wl,-dead_strip'
+    '--extra-ldflags=-mmacosx-version-min=13.0 -Wl,-dead_strip,-no_exported_symbols'
     --enable-static --disable-shared --enable-small --disable-debug --disable-doc
     --disable-gpl --disable-nonfree --disable-version3 --disable-network
     --disable-autodetect --disable-everything --disable-avdevice --disable-ffplay
     --enable-ffmpeg --enable-ffprobe --enable-pthreads --enable-zlib --enable-videotoolbox
-    --enable-protocol=file --enable-demuxer=image2,image_png_pipe,image_jpeg_pipe,mov
-    --enable-muxer=image2,mov,mp4 --enable-parser=h264,png,mjpeg
-    --enable-decoder=h264,png,mjpeg --enable-encoder=h264_videotoolbox,png
-    --enable-filter=scale,format,setsar,fps,trim,setpts,colorspace,setparams,select
+    --enable-protocol=file --enable-demuxer=image2,image_png_pipe,image_jpeg_pipe,mov,wav,aiff,mp3,aac,flac,pcm_s16le
+    --enable-muxer=image2,mov,mp4,wav,pcm_s16le --enable-parser=h264,png,mjpeg,aac,mpegaudio,flac
+    --enable-decoder=h264,png,mjpeg,aac,alac,mp3,mp3float,flac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_u8 --enable-encoder=h264_videotoolbox,png,aac,pcm_s16le
+    --enable-filter=scale,format,setsar,fps,trim,setpts,colorspace,setparams,select,concat,pad,overlay,tpad,aformat,aresample,atrim,asetpts,apad,anull,anullsrc,volume,amix,adelay,silencedetect
 )
 "${build_env[@]}" nice -n 12 ./configure "${options[@]}" > "$logs/configure.log" 2>&1 ||
     { tail -n 20 "$logs/configure.log" >&2; exit 1; }
 for component in FFMPEG FFPROBE VIDEOTOOLBOX ZLIB FILE_PROTOCOL H264_VIDEOTOOLBOX_ENCODER \
     PNG_ENCODER PNG_DECODER MJPEG_DECODER H264_DECODER MOV_DEMUXER IMAGE2_DEMUXER \
     IMAGE2_MUXER MOV_MUXER MP4_MUXER SCALE_FILTER FORMAT_FILTER SETSAR_FILTER FPS_FILTER \
-    TRIM_FILTER SETPTS_FILTER COLORSPACE_FILTER; do
+    TRIM_FILTER SETPTS_FILTER COLORSPACE_FILTER CONCAT_FILTER PAD_FILTER OVERLAY_FILTER \
+    AAC_ENCODER AAC_DECODER WAV_DEMUXER AIFF_DEMUXER WAV_MUXER PCM_S16LE_ENCODER \
+    PCM_S16LE_DECODER PCM_S16BE_DECODER PCM_S16LE_MUXER ARESAMPLE_FILTER ATRIM_FILTER \
+    ASETPTS_FILTER TPAD_FILTER SILENCEDETECT_FILTER; do
     grep -qx "#define CONFIG_$component 1" config.h config_components.h || fail "누락 $component"
 done
 for feature in GPL NONFREE VERSION3 NETWORK SHARED; do
@@ -85,6 +92,8 @@ done
     { tail -n 20 "$logs/make.log" >&2; exit 1; }
 
 for tool in ffmpeg ffprobe; do
+    # Both binaries run as standalone commands. No shared library entry points are needed.
+    [[ -z $(nm -gU "$tool") ]] || fail "불필요한 라이브러리 심볼 $tool"
     [[ $(lipo -archs "$tool") == arm64 ]] || fail "아키텍처 오류 $tool"
     [[ $(otool -l "$tool" | awk '$1=="minos"{print $2}') == 13.0 ]] || fail "배포 버전 오류 $tool"
     otool -L "$tool" | awk 'NR>1 && $1 !~ /^\/(usr\/lib|System\/Library)\// {exit 1}'

@@ -517,14 +517,27 @@ function RulesPanel() {
   )
 }
 function CalendarPanel() {
-  const { state, open } = useStudio()
+  const { state, active, open, modal } = useStudio()
   return (
     <div className="panel-scroll">
+      {active && (
+        <button className="btn" onClick={() => modal({ kind: 'schedule' })}>
+          <CalendarDays size={15} />
+          작품 일정과 백업
+        </button>
+      )}
       <div className="subhead">다가오는 일정</div>
       {state.calendar.map((c) => {
         const p = state.projects.find((p) => p.id === c.project)
         return (
-          <button key={c.id} className="hit" disabled={!p} onClick={() => p && open(p)}>
+          <button
+            key={c.id}
+            className="hit"
+            disabled={!p}
+            onClick={() =>
+              active && active.id === p?.id ? modal({ kind: 'schedule', event: c.id }) : p && open(p)
+            }
+          >
             <small>
               {dateTime(c.date)} · {c.channel}
             </small>

@@ -71,19 +71,25 @@ void ys_fit_workspace(void *handle) {
 static AVURLAsset *localMedia(NSURL *url) {
     return [AVURLAsset URLAssetWithURL:url options:@{AVURLAssetReferenceRestrictionsKey:@(AVAssetReferenceRestrictionForbidAll)}];
 }
-static CGImageRef copyPoster(NSURL *url, int side) {
+static CGImageRef copyPoster(NSURL *url, int side, int frameIndex) {
     AVURLAsset *asset = localMedia(url);
     double span = CMTimeGetSeconds(asset.duration);
     if (!isfinite(span) || span <= 0) return NULL;
     AVAssetImageGenerator *poster = [AVAssetImageGenerator assetImageGeneratorWithAsset:asset];
     poster.maximumSize = CGSizeMake(side, side);
     poster.appliesPreferredTrackTransform = YES;
+    CMTime requested = CMTimeMakeWithSeconds(span * 0.32, 600);
+    if (frameIndex >= 0) {
+        requested = CMTimeMake(frameIndex, 24);
+        poster.requestedTimeToleranceBefore = kCMTimeZero;
+        poster.requestedTimeToleranceAfter = kCMTimeZero;
+    }
     dispatch_semaphore_t ready = dispatch_semaphore_create(0);
     __block id frame;
-    [poster generateCGImageAsynchronouslyForTime:CMTimeMakeWithSeconds(span * 0.32, 600)
+    [poster generateCGImageAsynchronouslyForTime:requested
                                   completionHandler:^(CGImageRef image, CMTime time, NSError *error) {
-        (void)time;
-        if (image && !error) frame = (__bridge id)image;
+        if (image && !error && (frameIndex < 0 || CMTimeCompare(time,requested) == 0))
+            frame = (__bridge id)image;
         dispatch_semaphore_signal(ready);
     }];
     if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC))) {
@@ -92,12 +98,12 @@ static CGImageRef copyPoster(NSURL *url, int side) {
     }
     return frame ? CGImageRetain((__bridge CGImageRef)frame) : NULL;
 }
-uint8_t *ys_preview(const char *path, int side, bool video, size_t *size) {
+uint8_t *ys_preview(const char *path, int side, bool video, int frameIndex, size_t *size) {
     @autoreleasepool {
         NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
         CGImageRef image = NULL;
         if (video) {
-            image = copyPoster(url, side);
+            image = copyPoster(url, side, frameIndex);
         } else {
             CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
             if (!src) return NULL;

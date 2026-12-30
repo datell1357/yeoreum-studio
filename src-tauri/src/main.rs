@@ -30,16 +30,33 @@ use tauri::Manager;
 extern "C" {
     fn ys_fit_workspace(window: *mut std::ffi::c_void);
 }
+fn self_check() -> bool {
+    !cfg!(feature = "app-qa")
+        && std::env::args_os()
+            .nth(1)
+            .is_some_and(|a| a == "--self-check")
+}
+
 fn main() {
-    let builder = tauri::Builder::default();
-    #[cfg(feature = "app-qa")]
-    let builder = builder.activate_ignoring_other_apps(false);
+    let mut builder = tauri::Builder::default();
+    if cfg!(feature = "app-qa") || self_check() {
+        builder = builder.activate_ignoring_other_apps(false);
+    }
     let app = builder
+        .register_asynchronous_uri_scheme_protocol("studio-video", production::timeline::protocol)
         .setup(|app| {
-            #[cfg(feature = "app-qa")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            if cfg!(feature = "app-qa") || self_check() {
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            }
             #[cfg(not(feature = "app-qa"))]
-            let data = app.path().app_data_dir()?;
+            let data = if self_check() {
+                let dir = tempfile::tempdir()?;
+                let path = dir.path().to_owned();
+                app.manage(dir);
+                path
+            } else {
+                app.path().app_data_dir()?
+            };
             #[cfg(feature = "app-qa")]
             let data = qa::folder()?;
             std::fs::create_dir_all(&data)?;
@@ -51,6 +68,17 @@ fn main() {
             let window = app
                 .get_webview_window("main")
                 .ok_or("메인 창을 찾을 수 없습니다.")?;
+            if self_check() {
+                if window.is_visible()? || window.is_focused()? {
+                    return Err("비표시 시작 실패".into());
+                }
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(45));
+                    handle.exit(2);
+                });
+                return Ok(());
+            }
             unsafe { ys_fit_workspace(window.ns_window()?) };
             #[cfg(not(feature = "app-qa"))]
             if let Some(icon) = app.default_window_icon() {
@@ -78,6 +106,10 @@ fn main() {
             if let tauri::WindowEvent::Destroyed = event {
                 dictation::close(window.label());
                 window.state::<studio::Backend>().turns.stop(window.label());
+                window
+                    .state::<studio::Backend>()
+                    .turns
+                    .stop(&format!("{}/edit", window.label()));
             }
         });
     #[cfg(not(feature = "app-qa"))]
@@ -97,7 +129,19 @@ fn main() {
             quick_chat::quick_chat,
             qa::verify
         ]);
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
+    if self_check() {
+        for w in &mut context.config_mut().app.windows {
+            w.visible = false;
+            w.focus = false;
+            w.focusable = false;
+            w.skip_taskbar = true;
+            w.center = false;
+            w.x = Some(-32000.);
+            w.y = Some(120.);
+            w.incognito = true;
+        }
+    }
     #[cfg(feature = "app-qa")]
     let context = qa::background_context(context);
     app.run(context).expect("여름스튜디오 시작 실패");

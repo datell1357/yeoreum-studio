@@ -1,0 +1,202 @@
+.schedule {
+  font-size: 13px;
+  padding: 18px 24px 24px;
+  min-height: 240px;
+}
+.schedule > .row strong {
+  max-width: 60%;
+  color: var(--soft);
+}
+.schedule-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 1.16fr) minmax(260px, 1fr);
+  gap: 26px;
+}
+.schedule form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-left: 1px solid var(--line);
+  padding-left: 24px;
+}
+.schedule h3 {
+  font-size: 14px;
+}
+.schedule label {
+  display: grid;
+  gap: 5px;
+  color: var(--soft);
+  font-size: 12px;
+  font-weight: 550;
+}
+.schedule :is(textarea, input, select) {
+  width: 100%;
+  font-size: 13px;
+  min-width: 0;
+  resize: vertical;
+  min-height: 34px;
+}
+.schedule textarea {
+  height: 60px;
+}
+.schedule form p {
+  font-size: 12px;
+  line-height: 1.5;
+}
+.schedule .btn {
+  font-size: 12.5px;
+}
+.month-select {
+  margin: 0 0 10px;
+}
+.month-select b {
+  min-width: 90px;
+  text-align: center;
+  font-size: 15px;
+}
+.month-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.month-grid > span {
+  height: 26px;
+  line-height: 26px;
+}
+.month-grid button {
+  height: 41px;
+  font-size: 13px;
+  position: relative;
+  color: var(--ink);
+  border: 1px solid transparent;
+}
+.month-grid button[data-month='false'] {
+  color: var(--muted);
+  opacity: 0.66;
+}
+.month-grid button[data-today='true'] {
+  border-color: var(--stroke);
+  color: var(--action);
+}
+.month-grid button[aria-pressed='true'] {
+  background: var(--action);
+  color: var(--on-action);
+  font-weight: 700;
+}
+.month-grid button span {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 4px;
+  display: flex;
+  justify-content: center;
+  gap: 3px;
+}
+.month-grid i {
+  display: block;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--action);
+}
+.month-grid i[data-status='published'] {
+  background: var(--green);
+}
+.month-grid i[data-status='cancelled'] {
+  background: var(--muted);
+}
+.month-grid button[aria-pressed='true'] i {
+  background: var(--on-action);
+}
+.day-title {
+  margin: 16px 0 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.day-list {
+  max-height: 116px;
+  overflow: auto;
+  font-size: 12px;
+}
+.day-list button {
+  display: grid;
+  grid-template-columns: 46px 1fr auto;
+  align-items: center;
+  justify-items: start;
+  width: 100%;
+  padding: 9px 8px;
+  gap: 8px;
+}
+.day-list button[aria-pressed='true'],
+.day-list button:hover,
+.month-grid button[aria-pressed='false']:hover {
+  background: var(--raised);
+}
+.day-list button span {
+  color: var(--muted);
+}
+.backups,
+.restore-ask {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.backups p {
+  line-height: 1.7;
+  color: var(--soft);
+  font-size: 13px;
+}
+.backup-path {
+  padding: 9px 12px;
+  background: var(--input);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.backup-list {
+  max-height: 310px;
+  overflow: auto;
+  margin-top: 4px;
+}
+.backup-list h3 {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 12px 0;
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  z-index: 1;
+}
+.backup-list h3 span {
+  font-weight: 400;
+  font-size: 12px;
+  margin-left: auto;
+}
+.backup-list .row {
+  display: grid;
+  grid-template-columns: 1fr 70px 90px 100px 76px;
+  gap: 10px;
+  font-size: 12px;
+  padding: 8px 0;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+}
+.backup-list strong {
+  font-weight: 500;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.restore-ask {
+  background: var(--well);
+  padding: 18px;
+  border-radius: 8px;
+}
+.restore-ask .row {
+  justify-content: flex-end;
+}

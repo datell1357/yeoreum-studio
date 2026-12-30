@@ -366,3 +366,19 @@
   font-weight: 560;
   color: #ffda83;
 }
+.speech-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.speech-form label:not(.row) {
+  display: grid;
+  gap: 8px;
+}
+.speech-form input:not([type='checkbox']) {
+  width: 100%;
+}
+.speech-form .note {
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}

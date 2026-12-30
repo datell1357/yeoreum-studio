@@ -103,9 +103,8 @@ function Topbar({
             {!!i && <ChevronRight size={12} />}
             <button
               aria-current={i + 1 === phase ? 'step' : undefined}
-              disabled={i > 4}
               onClick={() => navigate((i + 1) as Phase)}
-              title={i > 4 ? name + ' · 후속 단계에서 제공' : name + ' ⌘' + (i + 1)}
+              title={name + ' ⌘' + (i + 1)}
             >
               <span className="mono">0{i + 1}</span>
               <span>{name}</span>
@@ -640,6 +639,7 @@ export default function Studio({
         Digit3: () => navigate(3),
         Digit4: () => navigate(4),
         Digit5: () => navigate(5),
+        Digit6: () => navigate(6),
         BracketLeft: toggleLeft,
         BracketRight: toggleRight,
       }

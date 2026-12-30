@@ -57,6 +57,7 @@ fn main() {
     swift_voice();
     println!("cargo:rerun-if-changed=src/mac.m");
     println!("cargo:rerun-if-changed=src/quick_chat.m");
+    println!("cargo:rerun-if-changed=src/captions.m");
     let mut native = cc::Build::new();
     if env::var_os("CARGO_FEATURE_APP_QA").is_some() {
         native.define("STUDIO_QA", None);
@@ -64,6 +65,7 @@ fn main() {
     native
         .file("src/mac.m")
         .file("src/quick_chat.m")
+        .file("src/captions.m")
         .flag("-fobjc-arc")
         .flag("-fblocks")
         .compile("ys_mac");
@@ -73,6 +75,7 @@ fn main() {
         "AVFoundation",
         "ImageIO",
         "CoreGraphics",
+        "CoreText",
         "CoreMedia",
         "ServiceManagement",
         "UserNotifications",

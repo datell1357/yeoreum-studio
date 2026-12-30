@@ -23,6 +23,7 @@ export type Prefs = {
   provider: string | null
   model: string | null
   bins: Record<string, string>
+  whisper_model: string | null
   disabled_rules: string[]
 }
 export type Profile = {
@@ -33,6 +34,7 @@ export type Profile = {
   works_root: string
   wiki_mode: string
   asset_server_url: string | null
+  backup_dir: string | null
   active_rule_packs: string[]
   prefs: Prefs
 }

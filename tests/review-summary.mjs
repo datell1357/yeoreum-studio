@@ -88,7 +88,7 @@ for (const [i, row] of headless.rows.entries()) {
   assert.equal(frames[i].at, i)
   assert.deepEqual(frames[i].sha, row.pair)
 }
-const report = join(root, '3단계')
+const report = join(root, process.env.STUDIO_QA_REPORT==='4'?'4단계':'3단계')
 const source = readFileSync(join(report, '독립실측.log'), 'utf8')
 const oracle = JSON.parse(source.slice(source.indexOf('{\n  "run":')))
 assert.equal(oracle.run, args[0])

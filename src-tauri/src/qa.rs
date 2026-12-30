@@ -61,6 +61,15 @@ pub fn folder() -> io::Result<PathBuf> {
                 | "disarmed"
                 | "orders"
                 | "recheck"
+                | "editupgrade"
+                | "editprep"
+                | "editlock"
+                | "editmovie"
+                | "editcheck"
+                | "editschedule"
+                | "editrestart"
+                | "editguards"
+                | "editextra"
         )
     {
         return Err(io::Error::other("검증 실행 이름을 확인하세요."));
@@ -112,7 +121,7 @@ pub fn allowed(a: &Action) -> bool {
         Key { .. } | Message { .. } | Executable { .. } | OpenAssetViewer => false,
         Inspect { check } => matches!(check.op, crate::inspection::Operation::Inspect),
         Link { setup } => external() && !setup.starter,
-        Blank { .. } | Save { .. } | Create { .. } => !external(),
+        Blank { .. } | Save { .. } | Create { .. } | VoiceModel { .. } => !external(),
         _ => true,
     }
 }
@@ -122,15 +131,20 @@ pub fn page(web: &Webview<tauri::Wry>, event: &PageLoadPayload<'_>) {
     }
     let handle = web.app_handle().clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(160));
+        std::thread::sleep(Duration::from_secs(if case().starts_with("edit") {
+            360
+        } else {
+            160
+        }));
         eprintln!("검증 창 응답 제한 시간 초과");
         handle.exit(2);
     });
     let script = format!(
-        "window.__studioCase={};\n{}\n{}\n{}",
+        "window.__studioCase={};\n{}\n{}\n{}\n{}",
         json!(case()),
         include_str!("../../tests/production-qa.js"),
         include_str!("../../tests/review-qa.js"),
+        include_str!("../../tests/timeline-qa.js"),
         include_str!("../../tests/desktop-qa.js")
     );
     if let Err(e) = web.eval(script) {

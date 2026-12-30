@@ -1,3 +1,4 @@
+import { editingOrder, editTools } from './production/editing-orders.ts'
 import type { Session } from './production/session.ts'
 import { direction, observeScene, instructions, observations } from './production/direction.ts'
 import type { Call, Proposal } from './agent-loop.ts'
@@ -21,6 +22,19 @@ export function dispatcher(
   const id = project?.id
   return async function execute({ tool, args }: Call): Promise<unknown> {
     const { q, rel } = args
+    if (editTools.includes(tool)) {
+      const editor = session?.()
+      if (!id || !editor) throw Error('열린 작품이 없습니다.')
+      const plan = await editingOrder(args.text, editor)
+      if (plan.tool !== tool) throw Error('편집 요청과 도구가 다릅니다.')
+      propose({ tool: 'timeline_edit', text: args.text, scope: plan.scope })
+      return {
+        proposed: true,
+        saved: false,
+        approval: '작품별 실행 확인 대기',
+        preview: plan.title.slice(0, 280),
+      }
+    }
     if (observations.includes(tool) || instructions.includes(tool)) {
       const editor = session?.()
       if (!id || !editor?.ready || editor.phase === 1 || editor.flags.current.busy)

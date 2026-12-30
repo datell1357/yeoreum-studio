@@ -17,7 +17,13 @@ use std::{
 };
 
 extern "C" {
-    fn ys_preview(path: *const c_char, side: i32, video: bool, size: *mut usize) -> *mut u8;
+    fn ys_preview(
+        path: *const c_char,
+        side: i32,
+        video: bool,
+        frame: i32,
+        size: *mut usize,
+    ) -> *mut u8;
     fn ys_media_info(
         path: *const c_char,
         image: bool,
@@ -35,6 +41,9 @@ pub fn kind(rel: &str) -> Option<&'static str> {
     }
 }
 pub fn preview(path: &Path, large: bool) -> Res<String> {
+    preview_at(path, large, None)
+}
+pub fn preview_at(path: &Path, large: bool, frame: Option<u32>) -> Res<String> {
     let video = match kind(&path_text(path)) {
         Some("image") => false,
         Some("video") => true,
@@ -48,6 +57,7 @@ pub fn preview(path: &Path, large: bool) -> Res<String> {
             path.as_ptr(),
             if large { 1280 } else { 384 },
             video,
+            frame.map_or(-1, |f| f as i32),
             &mut len,
         );
         if ptr.is_null() {

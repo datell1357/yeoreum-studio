@@ -1,3 +1,4 @@
+import { runTimeline, type Delivery, type Product } from './timeline'
 import type { ReviewDraft } from './frames'
 import { createContext, useContext, useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import type { Exception, Report, WikiContext, Project, Send } from '../model'
@@ -22,7 +23,7 @@ import {
 import type { Cut, View } from './scene-types'
 import { makeBoard, checkBoard } from './board'
 import { Timeline } from './clock'
-export type Phase = 1 | 2 | 3 | 4 | 5
+export type Phase = 1 | 2 | 3 | 4 | 5 | 6
 export type Panel = '카메라' | '배우' | '소품' | '조명' | '컷' | '출력'
 export type Tab = '블록' | '캔버스' | '버전'
 export type Dock = '검사' | '제작 도구' | '씬 정보'
@@ -61,6 +62,8 @@ export function useProductionState({ project, send, revision, notice, fail, show
   // Unsaved decisions stay local to this work and never write feedback.
   const reviewDrafts = useMemo(() => new Map<string, ReviewDraft>(), [projectId])
   const [takeId, selectTake] = useState('')
+  const [received, setDelivery] = useState<Delivery>({})
+  const [backupFailed, setBackupFailed] = useState(false)
   const [reviewDock, setReviewDock] = useState<HTMLDivElement | null>(null)
   function reviewTake(id: string) {
     selectTake(id)
@@ -75,6 +78,7 @@ export function useProductionState({ project, send, revision, notice, fail, show
   const history = useRef<History>(empty()),
     latest = useRef(body),
     baseline = useRef(body)
+  const deliverNow = useRef<((key: Product) => void) | null>(null)
   const renderNow = useRef<(() => void) | null>(null)
   const [library, openLibrary] = useState(false)
   const [sheetTab, setSheetTab] = useState<'원본' | '빌더' | '보정'>('원본')
@@ -114,6 +118,8 @@ export function useProductionState({ project, send, revision, notice, fail, show
     lock.current = false
     setModal(null)
     setVersions([])
+    setDelivery({})
+    setBackupFailed(false)
     selectTake('')
     setOutputs([])
     setTab('블록')
@@ -145,6 +151,8 @@ export function useProductionState({ project, send, revision, notice, fail, show
         display(start)
         setRev((revRef.current = data.doc?.rev ?? 0))
         setVersions(data.versions)
+        setDelivery(data.delivery)
+        setBackupFailed(data.backupFailed)
         const shots = new Map(listScenes(start).map((r) => [r.shot.id, r.shot]))
         setOutputs(
           data.output.map((o) => ({
@@ -280,13 +288,19 @@ export function useProductionState({ project, send, revision, notice, fail, show
     history.current.group = ''
     revRef.current = value
     setRev(value)
+    const changed = JSON.stringify(baseline.current.timeline) !== JSON.stringify(next.timeline)
     baseline.current = next
+    if (changed) {
+      setDelivery({})
+      setDelivery(await runTimeline<Delivery>(query, 'latest'))
+    }
+    setBackupFailed(await query<boolean>({ op: 'schedule', request: { kind: 'status' } }))
     return value
   }
   const save = () =>
     job('저장 중', async () => {
       await saveNow()
-      notice('시트와 연출안, 캔버스를 저장했습니다.')
+      notice(phase === 6 ? '편집판을 저장했습니다.' : '시트와 연출안, 캔버스를 저장했습니다.')
     })
   function check(action: 'inspect' | 'judge' | 'correct' = 'inspect', ex = exceptions) {
     return job('검사 중', async () => {
@@ -337,6 +351,7 @@ export function useProductionState({ project, send, revision, notice, fail, show
     ready,
     dirty,
     flags,
+    deliverNow,
     renderNow,
     library,
     openLibrary,
@@ -373,6 +388,22 @@ export function useProductionState({ project, send, revision, notice, fail, show
     busy,
     error,
     retry: () => retry((i) => i + 1),
+    delivery:
+      JSON.stringify(baseline.current.timeline) === JSON.stringify(body.timeline)
+        ? received
+        : ({} as Delivery),
+    setDelivery,
+    backupFailed,
+    setBackupFailed,
+    reload: () => {
+      setLoaded('')
+      retry((i) => i + 1)
+      clearAudit()
+      reviewDrafts.clear()
+      selectTake('')
+      setSelected('')
+      setSheet('')
+    },
     reviewDrafts,
     takeId,
     reviewTake,

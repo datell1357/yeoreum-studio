@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   Clapperboard,
+  CalendarDays,
   Copy,
   FolderOpen,
   Layers3,
@@ -15,6 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import { Busy, Empty, IconButton, Modal } from '../ui'
+import { titleOf } from '../model'
 import { useStudio } from '../workbench'
 import { useSession, type Phase } from './session'
 import { addScene, listScenes, secs, total } from './production'
@@ -24,9 +26,10 @@ import { PromptWorkspace, PromptPanel } from './Prompts'
 import { Tools } from './Tools'
 import './workspace.css'
 
+const Assembly = lazy(() => import('./Assembly'))
 const Review = lazy(() => import('./Review'))
 const Direct = lazy(() => import('./Direct'))
-const titles = ['', '기획', '시트와 공간', '연출안', '프롬프트와 캔버스', '프레임 검수']
+const titles = ['', '기획', '시트와 공간', '연출안', '프롬프트와 캔버스', '프레임 검수', '타임라인']
 function SceneMenu() {
   const { body, row, edit, choose, setModal } = useSession()
   const close = () => setModal(null)
@@ -99,9 +102,10 @@ function SceneMenu() {
   )
 }
 function ProductionBar() {
-  const { dockOpen } = useStudio()
+  const { dockOpen, active, modal } = useStudio()
   const {
     phase,
+    backupFailed,
     move,
     row,
     setModal,
@@ -119,18 +123,31 @@ function ProductionBar() {
   } = useSession()
   return (
     <header className="production-bar">
-      <button
-        className="scene-picker"
-        title="블록과 씬"
-        aria-label="블록과 씬"
-        disabled={!!busy}
-        onClick={() => setModal('scenes')}
-      >
-        <Clapperboard size={16} />
-        <strong className="mono">{row.code}</strong>
-        <span className="truncate">{row.shot.title}</span>
-        <ChevronDown size={14} />
-      </button>
+      {phase === 6 && active ? (
+        <button
+          className="scene-picker"
+          title="작품 일정과 백업"
+          disabled={!!busy}
+          onClick={() => modal({ kind: 'schedule' })}
+        >
+          <CalendarDays size={16} />
+          <span className="truncate">{titleOf(active)}</span>
+          <ChevronDown size={14} />
+        </button>
+      ) : (
+        <button
+          className="scene-picker"
+          title="블록과 씬"
+          aria-label="블록과 씬"
+          disabled={!!busy}
+          onClick={() => setModal('scenes')}
+        >
+          <Clapperboard size={16} />
+          <strong className="mono">{row.code}</strong>
+          <span className="truncate">{row.shot.title}</span>
+          <ChevronDown size={14} />
+        </button>
+      )}
       {phase === 4 && (
         <div className="p-tabs">
           {(['블록', '캔버스', '버전'] as const).map((k) => (
@@ -142,6 +159,15 @@ function ProductionBar() {
         </div>
       )}
       <div className="p-end" />
+      {backupFailed && (
+        <button
+          className="p-warn"
+          onClick={() => modal({ kind: 'schedule', backup: true })}
+          disabled={!!busy}
+        >
+          백업 확인
+        </button>
+      )}
       {busy ? (
         <Busy>{busy}</Busy>
       ) : (
@@ -155,7 +181,7 @@ function ProductionBar() {
           <button
             className="btn save-production"
             aria-label="작업 저장"
-            title="시트와 연출안, 캔버스 저장 ⌘S"
+            title="제작 상태 저장 ⌘S"
             disabled={!dirty && !!rev}
             onClick={save}
           >
@@ -163,9 +189,9 @@ function ProductionBar() {
             {!dirty && rev ? '저장됨' : '저장'}
             {dirty && <i />}
           </button>
-          {phase < 5 && (
+          {phase < 6 && (
             <button className="btn forward-production" onClick={() => move((phase + 1) as Phase)}>
-              {phase === 2 ? '연출안' : phase === 3 ? '캔버스' : '검수'}
+              {phase === 2 ? '연출안' : phase === 3 ? '캔버스' : phase === 4 ? '검수' : '타임라인'}
               <ArrowRight size={15} />
             </button>
           )}
@@ -202,7 +228,7 @@ export function ProductionMain() {
       </div>
     )
   return (
-    <div className={'production phase-' + phase} data-scene={row.code} {...drop}>
+    <div className={'production phase-' + phase} data-scene={row.code} {...(phase === 6 ? {} : drop)}>
       <ProductionBar />
       <Suspense
         fallback={
@@ -217,6 +243,8 @@ export function ProductionMain() {
           <Direct />
         ) : phase === 5 ? (
           <Review key={row.shot.id} />
+        ) : phase === 6 ? (
+          <Assembly key={active.id} />
         ) : (
           <PromptWorkspace />
         )}
@@ -241,7 +269,15 @@ export function ProductionDock({ drawer, close }: { drawer: boolean; close: () =
     >
       <header className="inspector-head row">
         <h2>
-          {phase === 3 ? '연출 패널' : phase === 4 ? '제작 설정' : phase === 5 ? '테이크 검수' : '시트 설정'}
+          {phase === 3
+            ? '연출 패널'
+            : phase === 4
+              ? '제작 설정'
+              : phase === 5
+                ? '테이크 검수'
+                : phase === 6
+                  ? '편집 설정'
+                  : '시트 설정'}
         </h2>
         {phase === 3 && <span className="p-sub">{panel}</span>}
         <IconButton label="속성 패널 닫기" onClick={close}>
@@ -253,8 +289,8 @@ export function ProductionDock({ drawer, close }: { drawer: boolean; close: () =
           <SheetPanel />
         ) : phase === 3 ? (
           <DirectPanel />
-        ) : phase === 5 ? (
-          <div ref={setReviewDock} className="review-dock" />
+        ) : phase >= 5 ? (
+          <div ref={setReviewDock} className={phase === 5 ? 'review-dock' : 'assembly-dock'} />
         ) : (
           <PromptPanel />
         ))}

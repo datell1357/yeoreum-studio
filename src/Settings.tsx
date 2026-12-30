@@ -12,7 +12,16 @@ import {
   RefreshCw,
   RotateCcw,
 } from 'lucide-react'
-import { count, errorText, isAPI, PROVIDERS, type Addon, type SettingsTab, type Studio } from './model'
+import {
+  basename,
+  count,
+  errorText,
+  isAPI,
+  PROVIDERS,
+  type Addon,
+  type SettingsTab,
+  type Studio,
+} from './model'
 import { useStudio } from './workbench'
 import { Busy, IconButton, Modal } from './ui'
 const tabs = { '작업 공간': FolderCog, 'AI 연결': Cpu, '런타임 및 애드온': Blocks }
@@ -41,7 +50,7 @@ const guides: Record<string, [string, string?]> = {
   codex: ['Codex CLI 설치 후 터미널에서 로그인하세요.', 'npm install -g @openai/codex'],
   gemini: ['Gemini CLI 설치 후 터미널에서 로그인하세요.', 'npm install -g @google/gemini-cli'],
   agy: ['Antigravity CLI를 설치한 뒤 실행 파일 agy를 선택하세요.'],
-  whisper: ['Whisper 또는 whisper.cpp를 설치하고 whisper나 whisper-cli를 지정하세요.'],
+  whisper: ['whisper.cpp의 whisper-cli를 지정하고 다국어 모델 파일(ggml-small.bin 등)을 연결하세요.'],
   upscale: ['Real-ESRGAN 로컬 도구를 설치하고 실행 파일을 지정하세요.'],
   interpolation: ['EL fix 또는 RIFE 설치 후 프레임 보간 실행 파일을 선택하세요.'],
   ffmpeg: ['Mac에 설치된 FFmpeg를 찾습니다.', 'brew install ffmpeg'],
@@ -234,7 +243,17 @@ function Brain() {
   )
 }
 function Addons() {
-  const { send, update } = useStudio()
+  const { send, update, state } = useStudio()
+  const model = state.profile.prefs.whisper_model
+  async function chooseModel(reset = false) {
+    setError('')
+    try {
+      const value = await send<Studio | null>({ type: 'voice_model', reset })
+      if (value) update(value)
+    } catch (e) {
+      setError(errorText(e))
+    }
+  }
   const [list, setList] = useState<Addon[]>([]),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
@@ -276,7 +295,7 @@ function Addons() {
       </div>
       <p className="muted note">계정 로그인과 실제 연결은 캔버스의 제작 도구에서 확인할 수 있습니다.</p>
       <details className="muted note">
-        <summary>프리비즈 내장 도구 · FFmpeg와 FFprobe 9.0.3</summary>
+        <summary>프리비즈와 편집 내장 도구 · FFmpeg와 FFprobe 9.0.3</summary>
         <p>촬영 영상 출력에는 앱에 포함된 도구를 사용합니다. 외부 도구를 따로 설치할 필요가 없습니다.</p>
         <p>
           FFmpeg 개발진 · LGPL 2.1 이상. 라이선스와 원본 소스 안내는 앱 패키지 안의
@@ -321,6 +340,21 @@ function Addons() {
                 <CircleHelp size={16} />
               </IconButton>
             </div>
+            {a.id === 'whisper' && (
+              <div className="row">
+                <span className="grow truncate muted" title={model || ''}>
+                  {model ? basename(model) : '다국어 GGML 모델 미연결'}
+                </span>
+                <button className="btn" onClick={() => chooseModel()}>
+                  인식 모델 선택
+                </button>
+                {model && (
+                  <IconButton label="인식 모델 연결 해제" onClick={() => chooseModel(true)}>
+                    <RotateCcw size={15} />
+                  </IconButton>
+                )}
+              </div>
+            )}
             {guide === a.id && (
               <div className="guide">
                 <p>{guides[a.id][0]}</p>

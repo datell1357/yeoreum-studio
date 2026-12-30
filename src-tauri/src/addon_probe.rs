@@ -22,7 +22,7 @@ const NAMES: [&str; 11] = [
 ];
 fn aliases(id: &str) -> Vec<&str> {
     match id {
-        "whisper" => vec!["whisper", "whisper-cli", "whisper-mlx", "mlx_whisper"],
+        "whisper" => vec!["whisper-cli", "whisper", "whisper-mlx", "mlx_whisper"],
         "upscale" => vec!["realesrgan-ncnn-vulkan", "realesrgan", "upscayl-bin"],
         "interpolation" => vec!["el-fix", "elfix", "rife-ncnn-vulkan"],
         "dreamina" => vec!["dreamina-canvas", "dreamina"],

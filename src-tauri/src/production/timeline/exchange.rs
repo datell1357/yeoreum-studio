@@ -1,0 +1,139 @@
+use super::*;
+use std::fmt::Write as _;
+const SOUND: &str = "편집음성.wav";
+fn time(n: u32) -> Value {
+    json!({"OTIO_SCHEMA":"RationalTime.1","rate":24.0,"value":n})
+}
+fn range(start: u32, frames: u32) -> Value {
+    json!({"OTIO_SCHEMA":"TimeRange.1","start_time":time(start),"duration":time(frames)})
+}
+fn clip(name: &str, url: &str, start: u32, frames: u32, available: u32, metadata: Value) -> Value {
+    let reference = json!({"OTIO_SCHEMA":"ExternalReference.1","name":name,"target_url":url,
+        "metadata":{},"available_range":range(0,available),"available_image_bounds":null});
+    json!({"OTIO_SCHEMA":"Clip.2","name":name,"markers":[],"effects":[],"enabled":true,"metadata":metadata,
+        "source_range":range(start,frames),"media_references":{"DEFAULT_MEDIA":reference},"active_media_reference_key":"DEFAULT_MEDIA"})
+}
+fn track(name: &str, kind: &str, items: Vec<Value>) -> Value {
+    json!({"OTIO_SCHEMA":"Track.1","metadata":{},"source_range":null,"name":name,"kind":kind,
+        "effects":[],"markers":[],"enabled":true,"children":items})
+}
+fn escape(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+fn url(path: &Path) -> Res<String> {
+    reqwest::Url::from_file_path(path)
+        .map(|u| u.to_string())
+        .map_err(|_| DENIED.into())
+}
+fn at(frames: u32) -> String {
+    if frames == 0 {
+        "0s".into()
+    } else {
+        format!("{frames}/24s")
+    }
+}
+
+pub(super) fn write(plan: &Plan, out: &Path, dest: &Path) -> Res<Value> {
+    let (w, h) = plan.edit.dimensions(false);
+    let duration = plan.edit.frames();
+    let end = at(duration);
+    let audio = url(&dest.join(SOUND))?;
+    let mut resources = format!(
+        r#"<format id="f0" frameDuration="1/24s" width="{w}" height="{h}"/>
+    <asset id="mix" name="편집음성" src="{}" start="0s" duration="{end}" hasVideo="0" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000">
+      <metadata><md key="com.yeoreum.audio" value="stereo"/></metadata>
+    </asset>
+"#,
+        escape(&audio)
+    );
+    let mut spine = String::new();
+    let mut video = vec![];
+    let mut offset = 0;
+    for (i, c) in plan.edit.clips.iter().enumerate() {
+        let s = &plan.sources[&c.take];
+        let label = format!("{} · {}", s.label, s.take.code);
+        let name = escape(&label);
+        let src = url(&s.take.path)?;
+        video.push(clip(
+            &label,
+            &src,
+            c.start,
+            c.len(),
+            s.frames,
+            json!({"studio":{
+                "take":s.take.id,"sha256":s.take.hash,"captions":c.captions,"script":c.script
+            }}),
+        ));
+        writeln!(
+            &mut resources,
+            r#"    <format id="f{}" frameDuration="1/24s" width="{}" height="{}"/>
+    <asset id="v{i}" name="{name}" src="{}" start="0s" duration="{}" hasVideo="1" format="f{}"/>"#,
+            i + 1,
+            s.width,
+            s.height,
+            escape(&src),
+            at(s.frames),
+            i + 1
+        )
+        .map_err(msg)?;
+        // Parent time starts at the in point. Only video is enabled on the
+        // source, otherwise dialogue from the original would play twice.
+        let start = at(c.start);
+        writeln!(&mut spine,r#"        <asset-clip ref="v{i}" name="{name}" offset="{}" start="{start}" duration="{}" srcEnable="video">"#,at(offset),at(c.len())).map_err(msg)?;
+        if i == 0 {
+            writeln!(&mut spine,r#"          <asset-clip ref="mix" name="편집음성" lane="-1" offset="{start}" start="0s" duration="{end}" srcEnable="audio"/>"#).map_err(msg)?;
+        }
+        spine.push_str("        </asset-clip>\n");
+        offset += c.len();
+    }
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE fcpxml>
+<fcpxml version="1.8">
+  <resources>
+    {resources}  </resources>
+  <project name="{}">
+    <sequence format="f0" duration="{end}" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">
+      <spine>
+{spine}      </spine>
+    </sequence>
+  </project>
+</fcpxml>
+"#,
+        escape(&plan.title)
+    );
+    let sound = clip("편집음성", &audio, 0, duration, duration, json!({}));
+    let otio = json!({"OTIO_SCHEMA":"Timeline.1","name":plan.title,"metadata":{"studio":{"width":w,"height":h}},
+        "global_start_time":time(0),"tracks":{"OTIO_SCHEMA":"Stack.1","metadata":{},"name":"tracks","source_range":null,
+        "effects":[],"markers":[],"enabled":true,"children":[track("영상","Video",video),track("편집음성","Audio",vec![sound])] }});
+    write_new(
+        &out.join("편집.otio"),
+        &serde_json::to_vec_pretty(&otio).map_err(msg)?,
+    )?;
+    write_new(&out.join("편집.fcpxml"), xml.as_bytes())?;
+    Ok(json!({"xml":"편집.fcpxml","sound":SOUND,"width":w,"height":h,"fps":24}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn file_locations_and_xml_names_are_separate() {
+        let name = "컷 #1 & <바다> '바람' \"봄\"";
+        assert_eq!(
+            escape(name),
+            "컷 #1 &amp; &lt;바다&gt; &apos;바람&apos; &quot;봄&quot;"
+        );
+        let location = Path::new("/").join(name);
+        let u = url(&location).unwrap();
+        assert!(u.contains("%23") && !u.contains(' '));
+        assert_eq!(
+            reqwest::Url::parse(&u).unwrap().to_file_path().unwrap(),
+            location
+        );
+    }
+}

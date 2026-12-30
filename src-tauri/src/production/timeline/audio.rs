@@ -1,0 +1,235 @@
+use super::{plan::Patch, render::Job, *};
+use std::process::Command;
+
+const RATE: usize = 48000;
+const CHANNELS: usize = 2;
+// Signed 16-bit stereo. Offsets refer to decoded audio, before AAC priming.
+const FRAME: usize = RATE / 24 * CHANNELS;
+fn samples(frames: u32) -> usize {
+    frames as usize * FRAME
+}
+const BAD: &str = "오디오를 읽을 수 없습니다. WAV, AIFF, MP3, AAC, M4A 또는 FLAC을 확인하세요.";
+
+fn input(cmd: &mut Command, path: &Path) -> Res<()> {
+    let ext = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    let format = match ext.as_str() {
+        "mp4" | "m4a" => {
+            render::movie_input(cmd, path);
+            return Ok(());
+        }
+        "aiff" | "mp3" | "wav" | "aac" | "flac" => ext.as_str(),
+        _ => return Err(BAD.into()),
+    };
+    cmd.args([
+        "-threads",
+        "1",
+        "-protocol_whitelist",
+        "file",
+        "-f",
+        format,
+        "-i",
+    ])
+    .arg(path);
+    Ok(())
+}
+fn decode(ctx: &Job, path: &Path, limit: u32) -> Res<Vec<i16>> {
+    let target = ctx.dir.join(format!("{}.pcm", uid()));
+    let mut cmd = ctx.encoder()?;
+    input(&mut cmd, path)?;
+    cmd.args([
+        "-map",
+        "0:a:0",
+        "-vn",
+        "-ac",
+        "2",
+        "-ar",
+        "48000",
+        "-t",
+        &format!("{:.8}", limit as f64 / 24.),
+        "-c:a",
+        "pcm_s16le",
+        "-f",
+        "s16le",
+    ])
+    .arg(&target);
+    ctx.execute(&mut cmd, BAD)?;
+    let bytes = read_blob(&target, (samples(limit) * 2 + 16) as u64).map_err(|_| BAD)?;
+    // Only this job's intermediate file. No external paths participate in cleanup.
+    fs::remove_file(target).map_err(msg)?;
+    if !bytes.len().is_multiple_of(4) {
+        return Err(BAD.into());
+    }
+    Ok(bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(i16::from_le_bytes)
+        .collect())
+}
+
+fn replacement(ctx: &Job, plan: &Plan, patch: &Patch) -> Res<Vec<i16>> {
+    let count = patch.end - patch.start;
+    let generated = ctx.dir.join(format!("{}.aiff", uid()));
+    let path = if let Some(r) = &patch.sound {
+        &plan.sounds[&r.rel]
+    } else {
+        voice::say(&generated, &patch.reading, ctx.stop)?;
+        &generated
+    };
+    let mut data = decode(ctx, path, count + 24)?;
+    let room = samples(count);
+    let limit = data
+        .iter()
+        .rposition(|v| v.unsigned_abs() > 120)
+        .ok_or("교체 음성이 비어 있습니다.")?
+        + 1;
+    if limit > room || data.len() >= samples(count + 24) - 4 {
+        return Err(format!(
+            "교체 음성이 구간보다 깁니다. {}프레임보다 넓게 잡거나 읽는 말을 줄이세요.",
+            count
+        ));
+    }
+    data.resize(room, 0);
+    Ok(data)
+}
+fn sum(left: i16, lg: u8, right: i16, rg: u8) -> i16 {
+    ((left as i32 * lg as i32 + right as i32 * rg as i32) / 100)
+        .clamp(i16::MIN as i32, i16::MAX as i32) as i16
+}
+fn replace(base: &mut [i16], start: usize, insert: &[i16]) {
+    // Keep every sample outside the selection unchanged. Blend just inside
+    // the edit for 3 ms on either side to prevent discontinuities.
+    let ramp = (RATE * 3 / 1000).min(insert.len() / 4);
+    for (i, v) in insert.iter().enumerate() {
+        let edge = i.min(insert.len() - 1 - i) / CHANNELS;
+        let weight = (edge.min(ramp) * 100 / ramp.max(1)) as u8;
+        base[start + i] = sum(base[start + i], 100 - weight, *v, weight);
+    }
+}
+#[derive(Default)]
+struct Silence {
+    quiet: usize,
+    gaps: Vec<f64>,
+}
+impl Silence {
+    fn flush(&mut self) {
+        if self.quiet >= RATE / 20 {
+            self.gaps.push(self.quiet as f64 / RATE as f64)
+        }
+        self.quiet = 0;
+    }
+    fn append(&mut self, data: &[i16]) {
+        for pair in data.as_chunks::<2>().0 {
+            if pair.iter().all(|v| v.unsigned_abs() <= 104) {
+                self.quiet += 1
+            } else {
+                self.flush()
+            }
+        }
+    }
+}
+fn offset(stream: &Value) -> f64 {
+    stream["start_time"]
+        .as_str()
+        .and_then(|n| n.parse::<f64>().ok())
+        .filter(|s| s.is_finite())
+        .unwrap_or_default()
+}
+pub(super) fn mix(ctx: &Job, plan: &Plan, dest: &Path) -> Res<Vec<f64>> {
+    let raw = ctx.dir.join("mix.pcm");
+    let mut file = std::io::BufWriter::new(std::fs::File::create_new(&raw).map_err(msg)?);
+    let mut meter = Silence::default();
+    for c in &plan.edit.clips {
+        ctx.check()?;
+        let mut mix = vec![0i16; samples(c.len())];
+        let source = &plan.sources[&c.take].take.path;
+        if c.volume > 0 {
+            let info = ctx.probe(source, false)?;
+            let streams = items(&info["streams"])?;
+            if let Some(track) = streams.iter().find(|s| s["codec_type"] == "audio") {
+                let video = streams
+                    .iter()
+                    .find(|s| s["codec_type"] == "video")
+                    .ok_or(BAD)?;
+                let delta = offset(track) - offset(video);
+                if delta.abs() > 600. {
+                    return Err(BAD.into());
+                }
+                let from = samples(c.start) as i64 - (delta * RATE as f64).round() as i64 * 2;
+                let skip = from.max(0) as usize;
+                let pad = (-from).max(0) as usize;
+                let data = decode(ctx, source, c.end + (-delta).max(0.).ceil() as u32 * 24)?;
+                for (target, d) in mix.iter_mut().skip(pad).zip(data.into_iter().skip(skip)) {
+                    *target = sum(d, c.volume, 0, 0)
+                }
+            }
+        }
+        for p in &c.patches {
+            replace(
+                &mut mix,
+                samples(p.start - c.start),
+                &replacement(ctx, plan, p)?,
+            );
+        }
+        if let Some(r) = &c.sound {
+            let data = decode(ctx, &plan.sounds[&r.rel], c.len())?;
+            for (target, d) in mix.iter_mut().zip(data) {
+                *target = sum(*target, 100, d, c.level)
+            }
+        }
+        meter.append(&mix);
+        for v in mix {
+            file.write_all(&v.to_le_bytes()).map_err(msg)?
+        }
+    }
+    file.flush().map_err(msg)?;
+    meter.flush();
+    let mut cmd = ctx.encoder()?;
+    cmd.args([
+        "-protocol_whitelist",
+        "file",
+        "-f",
+        "s16le",
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        "-i",
+    ])
+    .arg(&raw)
+    .args(["-c:a", "pcm_s16le", "-f", "wav"])
+    .arg(dest);
+    ctx.execute(&mut cmd, "편집용 오디오를 저장하지 못했습니다.")?;
+    let expected = samples(plan.edit.frames()) as u64 * 2;
+    let bytes = knowledge::file(dest)?.metadata().map_err(msg)?.len();
+    if !(expected + 44..=expected + 4096).contains(&bytes) {
+        return Err(BAD.into());
+    }
+    Ok(meter.gaps)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_sample_edges_and_bridged_silence() {
+        let mut data = vec![31; samples(10)];
+        replace(&mut data, samples(2), &vec![22222; samples(5)]);
+        assert_eq!(data.len(), 40000);
+        assert_eq!(data[samples(4)], 22222);
+        assert!(data[..samples(2)]
+            .iter()
+            .chain(&data[samples(7)..])
+            .all(|v| *v == 31));
+        assert_eq!(sum(30000, 150, 10000, 100), 32767);
+        let mut meter = Silence::default();
+        meter.append(&vec![0; samples(6)]);
+        meter.append(&vec![0; samples(12)]);
+        meter.append(&[104, 234]);
+        assert_eq!(meter.gaps, vec![0.75]);
+    }
+}

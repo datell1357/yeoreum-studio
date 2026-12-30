@@ -1,3 +1,4 @@
+import type { Assembly, Delivery, Speech } from './timeline.ts'
 import type { Actor, Aspect, Cut, Prop, V3 } from './scene-types.ts'
 export const FPS = 24
 export const id = () => crypto.randomUUID()
@@ -93,6 +94,7 @@ export type Sheet = {
   crop: { x: number; y: number; zoom: number }
 }
 export type Shot = {
+  speech?: Speech
   id: string
   title: string
   cuts: Cut[]
@@ -111,9 +113,10 @@ export type Shot = {
   notes: string
 }
 export type Block = { id: string; title: string; scenes: Shot[] }
-export type Production = { version: 1; blocks: Block[]; current: string }
+export type Production = { version: 1; timeline?: Assembly; blocks: Block[]; current: string }
 export type Delta = ['+' | '-' | '=', string]
 export type Version = {
+  speech?: Speech | null
   id: string
   scene: string
   number: number
@@ -163,7 +166,13 @@ export type Output = {
   stamp: string
   rev: number
 }
-export type Stored = { doc: { value: Production; rev: number } | null; versions: Version[]; output: Output[] }
+export type Stored = {
+  doc: { value: Production; rev: number } | null
+  versions: Version[]
+  output: Output[]
+  delivery: Delivery
+  backupFailed: boolean
+}
 export const rawKey = (s: Shot) => s.platform + '/' + s.model
 export const rawOf = (s: Shot) =>
   s.mode === 'raw' ? (s.originals[rawKey(s)] ?? compile(s.fields)) : compile(s.fields)

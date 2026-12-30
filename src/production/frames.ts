@@ -71,6 +71,8 @@ export function branchDraft(s: Shot, { version, take }: Subject, kind: Lineage, 
   if (basis.id !== s.id || version.scene !== s.id) throw Error('같은 씬의 발행판을 선택하세요.')
   s.cuts = structuredClone(basis.cuts)
   s.aspect = basis.aspect
+  if (version.speech) s.speech = structuredClone(version.speech)
+  else delete s.speech
   s.guide = basis.guide
   s.focus = basis.focus
 

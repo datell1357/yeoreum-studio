@@ -172,7 +172,11 @@ pub(super) fn is_seedance(model: &str) -> bool {
     let name = knowledge::nfc(model)
         .to_ascii_lowercase()
         .replace([' ', '-', '_', '.'], "");
-    name.contains("seedance") || name.contains("시댄스") || name.contains("시드댄스")
+    name.contains("seedance")
+        || name.contains("시댄스")
+        || name.contains("시드댄스")
+        || name.contains("씨댄스")
+        || name.contains("씨드댄스")
 }
 pub(super) fn is_web(s: &Value) -> bool {
     matches!(
@@ -182,6 +186,7 @@ pub(super) fn is_web(s: &Value) -> bool {
 }
 
 fn validate(body: &Value) -> Res<()> {
+    timeline::validate_body(body)?;
     let blocks = items(&body["blocks"])?;
     if body["version"] != 1 || blocks.is_empty() || blocks.len() > 99 {
         return Err(INVALID.into());
@@ -281,7 +286,7 @@ fn validate(body: &Value) -> Res<()> {
 
 // Rebuild all role, row and edge assignments from the signed draft. A valid rectangle
 // layout alone cannot detect a cross-scene link or a missing reference.
-fn board_for(body: &Value) -> Res<Value> {
+pub(super) fn board_for(body: &Value) -> Res<Value> {
     let mut nodes = Vec::new();
     let mut edges = Vec::new();
     let mut y = 48;
@@ -367,7 +372,7 @@ pub(super) fn output_stamp(shot: &Value) -> Res<String> {
         json!([shot["aspect"], cuts]).to_string().as_bytes(),
     ))
 }
-pub fn load(db: &Connection, project: &str) -> Res<Value> {
+pub fn load(db: &Connection, w: &Workspace, project: &str) -> Res<Value> {
     let doc = storage::doc(db, project, DOC)?;
     let mut output = Vec::new();
     if !doc["value"].is_null() {
@@ -383,7 +388,9 @@ pub fn load(db: &Connection, project: &str) -> Res<Value> {
         }
     }
     let versions = versions::list(db, project)?;
-    Ok(json!({"doc":if doc["rev"]==0{Value::Null}else{doc},"versions":versions,"output":output}))
+    Ok(
+        json!({"doc":if doc["rev"]==0{Value::Null}else{doc},"versions":versions,"output":output,"delivery":timeline::available(db,w,project)?}),
+    )
 }
 pub fn save(
     db: &mut Connection,
@@ -393,11 +400,27 @@ pub fn save(
     body: &Value,
     board: &Value,
 ) -> Res<Value> {
+    let tx = db.transaction().map_err(msg)?;
+    let next = write(&tx, w, project, rev, body, board)?;
+    tx.commit().map_err(msg)?;
+    Ok(json!(next))
+}
+
+pub(super) fn write(
+    tx: &Connection,
+    w: &Workspace,
+    project: &str,
+    rev: i64,
+    body: &Value,
+    board: &Value,
+) -> Res<i64> {
     validate(body)?;
     board_check(body, board)?;
-    let tx = db.transaction().map_err(msg)?;
-    let prior = storage::doc(&tx, project, DOC)?;
-    let next = storage::cas(&tx, project, DOC, body, rev)?;
+    let prior = storage::doc(tx, project, DOC)?;
+    let next = storage::cas(tx, project, DOC, body, rev)?;
+    if prior["value"]["timeline"] != body["timeline"] {
+        timeline::check_edit(tx, w, project, body, next)?;
+    }
     for (i, b) in items(&body["blocks"])?.iter().enumerate() {
         let id = string(&b["id"])?;
         if tx.execute("INSERT INTO blocks(id,project_id,code,title,order_index,created_at) VALUES(?,?,?,?,?,?)
@@ -424,9 +447,9 @@ pub fn save(
                         || o["approved"] != true
                 });
                 if r["approved"] == true && changed {
-                    verify(&tx, &w.profile, r)?;
+                    verify(tx, &w.profile, r)?;
                     storage::audit(
-                        &tx,
+                        tx,
                         project,
                         "sheet_approved",
                         string(&r["id"])?,
@@ -460,8 +483,7 @@ pub fn save(
     tx.execute("INSERT INTO canvas_boards(id,project_id,title,layout_version,graph_json,layout_verified,updated_at) VALUES(?,?,'연출 캔버스',1,?,1,?)
         ON CONFLICT(id) DO UPDATE SET graph_json=excluded.graph_json,layout_verified=1,updated_at=excluded.updated_at WHERE canvas_boards.project_id=excluded.project_id",
         params![format!("stage-{project}"),project,board.to_string(),now()]).map_err(msg)?;
-    tx.commit().map_err(msg)?;
-    Ok(json!(next))
+    Ok(next)
 }
 
 pub struct Scene {

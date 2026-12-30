@@ -102,6 +102,9 @@ pub enum Action {
         check: Box<inspection::Check>,
     },
     Probe,
+    VoiceModel {
+        reset: bool,
+    },
     Provider {
         provider: String,
         model: String,
@@ -256,6 +259,25 @@ impl Backend {
                 let result = addon_probe::probe(&p);
                 self.lock()?.active(profile)?;
                 Ok(json!(result))
+            }
+            VoiceModel { reset } => {
+                self.lock()?.active(profile)?;
+                let model = if reset {
+                    None
+                } else {
+                    let Some(path) = crate::production::timeline::choose_model()? else {
+                        return Ok(Value::Null);
+                    };
+                    Some(path)
+                };
+                let mut session = self.lock()?;
+                let (db, w) = session.active(profile)?;
+                let previous = std::mem::replace(&mut w.profile.prefs.whisper_model, model);
+                if let Err(e) = w.persist(db) {
+                    w.profile.prefs.whisper_model = previous;
+                    return Err(e);
+                }
+                session.snapshot()
             }
             Executable { id, reset } => {
                 let path = if reset {
@@ -477,7 +499,25 @@ pub async fn studio(window: Window, state: State<'_, Backend>, request: Request)
     let backend = state.inner().clone();
     let app = window.app_handle().clone();
     let owner = window.label().to_owned();
-    tauri::async_runtime::spawn_blocking(move || backend.dispatch(&app, &owner, request))
-        .await
-        .map_err(|_| "요청 처리가 중단됐습니다.")?
+    let check = crate::self_check();
+    if check && !matches!(request.action, Action::Boot) {
+        return Err(DENIED.into());
+    }
+    let result =
+        tauri::async_runtime::spawn_blocking(move || backend.dispatch(&app, &owner, request))
+            .await
+            .map_err(|_| "요청 처리가 중단됐습니다.")?;
+    if check {
+        let ok = result
+            .as_ref()
+            .is_ok_and(|value| value["profile"].is_null() && value["profiles"] == json!([]))
+            && window.is_visible().ok() == Some(false)
+            && window.is_focused().ok() == Some(false);
+        println!(
+            "{}",
+            json!({"version":env!("CARGO_PKG_VERSION"),"boot":result.is_ok(),"isolated":ok,"visible":window.is_visible().ok(),"focus":window.is_focused().ok()})
+        );
+        window.app_handle().exit(if ok { 0 } else { 2 });
+    }
+    result
 }

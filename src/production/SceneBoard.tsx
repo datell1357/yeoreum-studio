@@ -14,6 +14,8 @@ import {
   Video,
 } from 'lucide-react'
 import { useSession } from './session'
+import { RenderedStill } from './Tracks'
+import { spans } from './timeline'
 import { BoardTakes } from './BoardTakes'
 import { useStudio } from '../workbench'
 import { checkBoard, columns, type Tile } from './board'
@@ -38,8 +40,19 @@ import './board.css'
 
 const icons = [UserRound, Image, FileText, Video, Clapperboard, Film]
 function Node({ tile, shot, versions }: { tile: Tile; shot: Shot; versions: Version[] }) {
-  const { choose, move, setTab, setSheet, setDock, showPanel, outputs, openLibrary, setSheetTab } =
-    useSession()
+  const {
+    choose,
+    move,
+    delivery,
+    body,
+    setTab,
+    setSheet,
+    setDock,
+    showPanel,
+    outputs,
+    openLibrary,
+    setSheetTab,
+  } = useSession()
   const { active, send, state } = useStudio()
   const asset = shot.refs.find((x) => x.id === tile.ref)
   const latest = versions[0]
@@ -48,6 +61,12 @@ function Node({ tile, shot, versions }: { tile: Tile; shot: Shot; versions: Vers
     step = tile.step
   const takes = versions.flatMap((v) => v.results)
   const Icon = icons[step - 1]
+  const assembled = step>=5&&body.timeline?spans(body.timeline.clips).entries.filter(e=>takes.some(t=>t.id===e.clip.take)):[]
+  const first=assembled[0]
+  const at=first ? first.start+Math.floor(first.length/3) : 0
+  const preview=first&&delivery.preview
+  const final=first&&delivery.final
+  const movie=body.timeline ? final?.file : active?.final_video
   function open() {
     choose(shot.id)
     if (step < 3) {
@@ -59,12 +78,14 @@ function Node({ tile, shot, versions }: { tile: Tile; shot: Shot; versions: Vers
     else if (step === 4) {
       setDock('제작 도구')
       showPanel()
+    } else if (step === 5 && preview) {
+      move(6)
     } else if (step === 5 && takes.length) {
       move(5)
     } else if (step === 5) {
       setDock('씬 정보')
       showPanel()
-    } else setTab('버전')
+    } else move(6)
   }
   return (
     <button
@@ -142,7 +163,11 @@ function Node({ tile, shot, versions }: { tile: Tile; shot: Shot; versions: Vers
       )}
       {step === 5 && (
         <>
-          {output ? (
+          {preview && active ? (
+            <div className="node-still">
+              <RenderedStill key={preview.hash+at} name="preview" board hash={preview.hash} index={at} />
+            </div>
+          ) : output ? (
             <div className="node-still">
               <Still file={output.still} alt="프리비즈 출력" />
             </div>
@@ -154,11 +179,13 @@ function Node({ tile, shot, versions }: { tile: Tile; shot: Shot; versions: Vers
           )}
           <div className="node-details">
             <b>
-              {output
-                ? (output.basis === stageKey(shot) ? '프리비즈 · ' : '이전 출력 · ') +
-                  secs(output.frames) +
-                  '초'
-                : '예상 길이 ' + secs(length) + '초'}
+              {preview
+                ? '가편집 · ' + assembled.length + '컷'
+                : output
+                  ? (output.basis === stageKey(shot) ? '프리비즈 · ' : '이전 출력 · ') +
+                    secs(output.frames) +
+                    '초'
+                  : '예상 길이 ' + secs(length) + '초'}
             </b>
             <span className="truncate">
               {takes.length ? '검수 열기 · ' + takes.length + '개' : shot.notes || '편집 메모 추가'}
@@ -168,17 +195,17 @@ function Node({ tile, shot, versions }: { tile: Tile; shot: Shot; versions: Vers
       )}
       {step === 6 && (
         <>
-          {active?.final_video ? (
-            <div className="node-still" title={active.final_video}>
-              <Thumb
+          {active && movie ? (
+            <div className="node-still" title={movie}>
+              {final?<RenderedStill key={final.hash+at} name="final" board hash={final.hash} index={at} />:<Thumb
                 source="work"
                 send={send}
                 profile={state.profile.id}
                 project={active.id}
-                rel={active.final_video}
-                stamp={active.final_mtime}
+                rel={movie}
+                stamp={delivery.final?.time ?? active.final_mtime}
                 alt="회차 최종 영상"
-              />
+              />}
             </div>
           ) : (
             <div className="node-place">
@@ -189,7 +216,11 @@ function Node({ tile, shot, versions }: { tile: Tile; shot: Shot; versions: Vers
           <div className="node-details">
             <b className="truncate">{active?.title}</b>
             <span>
-              {active?.final_video ? '회차 영상 ' + active.final_count + '개 · ' : ''}
+              {delivery.final
+                ? '최종 ' + secs(delivery.final.frames) + '초 · '
+                : movie
+                  ? '회차 영상 ' + active!.final_count + '개 · '
+                  : ''}
               {latest ? '원문 v' + pad(latest.number) : '발행 전'}
             </span>
           </div>
