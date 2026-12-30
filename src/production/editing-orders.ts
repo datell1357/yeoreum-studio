@@ -189,10 +189,9 @@ export async function editingOrder(command: string, session: Session): Promise<P
         draft.aspect +
         ' · ' +
         draft.size +
-        'p\n현재 편집판을 저장하고 이 Mac에서 실행합니다.' +
         (product === 'exchange'
-          ? ' 편집본에는 원본 파일 위치가 포함됩니다. 효과와 겹침 영상은 별도 상세편집 파일을 참조하세요.'
-          : ''),
+          ? 'p\n저장한 편집판의 인계 점검을 엽니다. 원본 파일 위치가 포함됩니다. 점검 후 내보낼 수 있습니다.'
+          : 'p\n현재 편집판을 저장하고 이 Mac에서 실행합니다.'),
     }
   }
   const args = /^\/(트림|발음교체) (\d{1,3}) (\d{1,5}) (\d{1,5})(?: ([^|]{1,300})\|([^|]{1,300}))?$/.exec(

@@ -51,7 +51,7 @@ fn at(frames: u32) -> String {
     }
 }
 
-pub(super) fn write(plan: &Plan, out: &Path, dest: &Path) -> Res<Value> {
+fn documents(plan: &Plan, out: &Path, dest: &Path, screen: Option<&Path>) -> Res<()> {
     let (w, h) = plan.edit.dimensions(false);
     let duration = plan.edit.frames();
     let end = at(duration);
@@ -69,34 +69,46 @@ pub(super) fn write(plan: &Plan, out: &Path, dest: &Path) -> Res<Value> {
     let mut offset = 0;
     for (i, c) in plan.edit.clips.iter().enumerate() {
         let s = &plan.sources[&c.take];
-        let label = format!("{} · {}", s.label, s.take.code);
+        let (label, path, begin, available, width, height, metadata) = match screen {
+            Some(movie) => (
+                format!("발행 화면 · {}번 컷", i + 1),
+                movie,
+                offset,
+                duration,
+                w,
+                h,
+                json!({}),
+            ),
+            None => (
+                format!("{} · {}", s.label, s.take.code),
+                s.take.path.as_path(),
+                c.start,
+                s.frames,
+                s.width,
+                s.height,
+                json!({"studio":{
+                    "take":s.take.id,"sha256":s.take.hash,"captions":plan.edit.cues.is_none().then_some(&c.captions),"script":c.script
+                }}),
+            ),
+        };
         let name = escape(&label);
-        let src = url(&s.take.path)?;
-        video.push(clip(
-            &label,
-            &src,
-            c.start,
-            c.len(),
-            s.frames,
-            json!({"studio":{
-                "take":s.take.id,"sha256":s.take.hash,"captions":plan.edit.cues.is_none().then_some(&c.captions),"script":c.script
-            }}),
-        ));
+        let src = url(path)?;
+        video.push(clip(&label, &src, begin, c.len(), available, metadata));
         writeln!(
             &mut resources,
             r#"    <format id="f{}" frameDuration="1/24s" width="{}" height="{}"/>
     <asset id="v{i}" name="{name}" src="{}" start="0s" duration="{}" hasVideo="1" format="f{}"/>"#,
             i + 1,
-            s.width,
-            s.height,
+            width,
+            height,
             escape(&src),
-            at(s.frames),
+            at(available),
             i + 1
         )
         .map_err(msg)?;
         // Parent time starts at the in point. Only video is enabled on the
         // source, otherwise dialogue from the original would play twice.
-        let start = at(c.start);
+        let start = at(begin);
         writeln!(&mut spine,r#"        <asset-clip ref="v{i}" name="{name}" offset="{}" start="{start}" duration="{}" srcEnable="video">"#,at(offset),at(c.len())).map_err(msg)?;
         if i == 0 {
             writeln!(&mut spine,r#"          <asset-clip ref="mix" name="편집음성" lane="-1" offset="{start}" start="0s" duration="{end}" srcEnable="audio"/>"#).map_err(msg)?;
@@ -124,23 +136,52 @@ pub(super) fn write(plan: &Plan, out: &Path, dest: &Path) -> Res<Value> {
     let mut otio = json!({"OTIO_SCHEMA":"Timeline.1","name":plan.title,"metadata":{"studio":{"width":w,"height":h}},
         "global_start_time":time(0),"tracks":{"OTIO_SCHEMA":"Stack.1","metadata":{},"name":"tracks","source_range":null,
         "effects":[],"markers":[],"enabled":true,"children":[track("영상","Video",video),track("편집음성","Audio",vec![sound])] }});
-    write_new(
-        &out.join("편집.otio"),
-        &serde_json::to_vec_pretty(&otio).map_err(msg)?,
-    )?;
+    if screen.is_none() {
+        write_new(
+            &out.join("편집.otio"),
+            &serde_json::to_vec_pretty(&otio).map_err(msg)?,
+        )?;
+    }
     let tracks = &mut otio["tracks"]["children"];
     for (index, c) in plan.edit.clips.iter().enumerate() {
-        let path = &plan.sources[&c.take].take.path;
+        let path = screen.unwrap_or(&plan.sources[&c.take].take.path);
         tracks[0]["children"][index]["media_references"]["DEFAULT_MEDIA"]["target_url"] =
             json!(relative(path, &plan.root)?);
     }
     tracks[1]["children"][0]["media_references"]["DEFAULT_MEDIA"]["target_url"] =
         json!(url(&Path::new("/").join(SOUND))?.trim_start_matches("file:///"));
     write_new(
-        &out.join("이동용.otio"),
+        &out.join(if screen.is_some() {
+            "발행화면.otio"
+        } else {
+            "이동용.otio"
+        }),
         &serde_json::to_vec_pretty(&otio).map_err(msg)?,
     )?;
-    write_new(&out.join("편집.fcpxml"), xml.as_bytes())?;
+    write_new(
+        &out.join(if screen.is_some() {
+            "발행화면.fcpxml"
+        } else {
+            "편집.fcpxml"
+        }),
+        xml.as_bytes(),
+    )
+}
+
+pub(super) fn write(
+    plan: &Plan,
+    out: &Path,
+    dest: &Path,
+    sheet: &Value,
+    screen: Option<&Path>,
+) -> Res<Value> {
+    let (w, h) = plan.edit.dimensions(false);
+    documents(plan, out, dest, None)?;
+    if screen.is_some() {
+        documents(plan, out, dest, screen)?;
+    }
+    let table = serde_json::to_vec_pretty(sheet).map_err(msg)?;
+    write_new(&out.join("인계점검.json"), &table)?;
     if plan.edit.cues.is_some()
         || !plan.edit.overlays.is_empty()
         || plan
@@ -152,7 +193,8 @@ pub(super) fn write(plan: &Plan, out: &Path, dest: &Path) -> Res<Value> {
         write_new(&out.join("상세편집.json"),&serde_json::to_vec_pretty(&json!({"fps":24,"edit":plan.edit,"sources":plan.provenance(),"notice":"외부 편집본은 원본 컷과 혼합 음향입니다. 영상 효과와 겹침은 이 파일, 자막은 SRT를 참조하세요."})).map_err(msg)?)?;
     }
     Ok(
-        json!({"portable":"이동용.otio","xml":"편집.fcpxml","sound":SOUND,"width":w,"height":h,"fps":24}),
+        json!({"portable":"이동용.otio","xml":"편집.fcpxml","sound":SOUND,"width":w,"height":h,"fps":24,
+            "handoff":{"version":1,"screen":sheet["screen"],"hash":ws::sha(&table)}}),
     )
 }
 

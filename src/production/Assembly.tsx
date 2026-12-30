@@ -47,6 +47,7 @@ import { revisionFrame } from './revision'
 import { Picture, Tracks, RenderedStill } from './Tracks'
 import { CameraSource } from './CameraSource'
 import { CameraRelink } from './CameraRelink'
+import { ExchangeReview } from './ExchangeReview'
 import './assembly.css'
 
 const references = (s: Source) =>
@@ -71,6 +72,8 @@ export default function Assembly() {
     setRevisionOrigin,
     query,
     saveNow,
+    dirty,
+    rev: savedRev,
     showPanel,
     move: go,
   } = useSession()
@@ -85,6 +88,8 @@ export default function Assembly() {
   const [mode, view] = useState<'preview' | 'final' | 'source'>(
     delivery.final ? 'final' : delivery.preview ? 'preview' : 'source'
   )
+  const [review, showReview] = useState(false)
+  const returnTo = useRef<'chat' | 'output' | null>(null)
   const [running, mark] = useState<Product>()
   const video = useRef<HTMLVideoElement>(null),
     auto = useRef(false)
@@ -206,7 +211,7 @@ export default function Assembly() {
         (e.code === 'Space' &&
           e.target instanceof Element &&
           e.target.closest('.revision-plan button, [data-relink]')) ||
-        document.querySelector('dialog[open]') ||
+        document.querySelector('dialog[open], [data-handoff]') ||
         (e.target instanceof Element && e.target.closest('textarea,input,select,[contenteditable=true]'))
       )
         return
@@ -323,7 +328,19 @@ export default function Assembly() {
       },
     })
   }
-  function produce(key: Product, autoplay = false) {
+  useLayoutEffect(() => {
+    if (review || !returnTo.current) return
+    const chat = returnTo.current === 'chat' && document.querySelector<HTMLElement>('.chat textarea')
+    const origin = chat && chat.getClientRects().length
+      ? chat
+      : document.querySelector<HTMLElement>('[data-produce="exchange"]')
+    returnTo.current = null
+    origin?.focus({ preventScroll: true })
+  }, [review])
+  function closeReview() {
+    showReview(false)
+  }
+  function produce(key: Product, autoplay = false, checked?: string, fromChat = false) {
     if (!frames || busy) return
     pause()
     if (offline.size) {
@@ -334,16 +351,28 @@ export default function Assembly() {
       problem('원본이나 확인 범위를 벗어난 컷이 있습니다. 05에서 확인하거나 06에서 구간을 줄이세요.')
       return
     }
+    if (key === 'exchange') {
+      if (dirty) {
+        notice('편집 내용을 저장한 뒤 인계 점검을 열어 주세요.', true)
+        return
+      }
+      if (!checked) {
+        returnTo.current = fromChat ? 'chat' : 'output'
+        panelOpen('출력')
+        showReview(true)
+        return
+      }
+    }
     mark(key)
     problem('')
     void job(actions[key] + ' 처리 중', async () => {
       try {
-        const rev = await saveNow()
+        const rev = key === 'exchange' ? savedRev : await saveNow()
         const data = await runTimeline<Delivery>(query, 'produce', {
           rev,
           action: key,
           approved: true,
-          hash: key === 'verify' ? delivery.final?.hash : undefined,
+          hash: key === 'verify' ? delivery.final?.hash : checked,
         })
         setDelivery(data)
         if (key === 'preview' || key === 'final') {
@@ -373,7 +402,7 @@ export default function Assembly() {
     view(key)
   }
   useLayoutEffect(() => {
-    deliverNow.current = catalog ? produce : null
+    deliverNow.current = catalog ? (key) => produce(key, false, undefined, true) : null
     return () => {
       deliverNow.current = null
     }
@@ -387,6 +416,16 @@ export default function Assembly() {
   const width = assembly.aspect === '9:16' ? 9 / 16 : assembly.aspect === '16:9' ? 16 / 9 : 1
   return (
     <div className="assembly" data-frames={frames}>
+      {review && (
+        <ExchangeReview
+          close={closeReview}
+          seek={seek}
+          confirm={(token) => {
+            closeReview()
+            produce('exchange', false, token)
+          }}
+        />
+      )}
       <div className="source-row">
         <select
           aria-label="확정 영상"

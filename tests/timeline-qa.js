@@ -28,6 +28,10 @@ window.timelineTest = async function ({
   const load = () => query({ op: 'load' })
   const task = (op, kind, params = {}) => query({ op, request: { kind, ...params } })
   const cut = (kind, p) => task('timeline', kind, p)
+  const checkedExport = async (rev,action,hash) => {
+    if (action === 'exchange') hash = (await cut('inspect_exchange',{rev})).token
+    return cut('produce',{rev,action,approved:true,hash})
+  }
   const schedule = (kind, p) => task('schedule', kind, p)
   const take = (kind, p) => task('take', kind, p)
   const row = (d) => d.doc?.value.blocks.flatMap((b) => b.scenes).find((s) => s.id === d.doc.value.current)
@@ -97,9 +101,14 @@ window.timelineTest = async function ({
   const seek = (n) => input('타임라인 프레임', n)
   const render = async (name) => {
     const start = performance.now()
+    if (name === 'exchange') await save()
     const btn = await el('[data-produce="' + name + '"]')
     btn.scrollIntoView({ block: 'center' })
     await click(btn)
+    if (name === 'exchange') {
+      await until(() => $('[data-handoff="ready"]'), '외부 편집 인계 점검', 30000)
+      await click('[data-handoff="submit"]')
+    }
     await idle()
     const result = await cut('latest')
     trace.timings ??= []
@@ -1009,7 +1018,7 @@ window.timelineTest = async function ({
     const writeDoc = async (body) => {
       rev = await query({ op: 'save', rev, body, board })
     }
-    const produce = (action, hash) => cut('produce', { rev, action, approved: true, hash })
+    const produce = (action, hash) => checkedExport(rev, action, hash)
     const first = fragment(0, 12, 13)
     const last = fragment(1, 71, 72)
     const middle = fragment(2, 0, 48)
@@ -1133,7 +1142,7 @@ window.timelineTest = async function ({
   })
   const output = async (rev, action = 'final') => {
     const start = performance.now()
-    const data = await cut('produce', { rev, action, approved: true })
+    const data = await checkedExport(rev, action)
     const receipt = data[action]
     const ms = Math.round(performance.now() - start)
     ;(trace.timings ??= []).push({ action, ms, frames: receipt?.frames })
@@ -1732,14 +1741,15 @@ window.timelineTest = async function ({
     trace.unique = await output(await setEdit(board, many))
     assert(trace.unique.reusedParts === 0 && trace.unique.frames === 117, '서로 다른 9개 부분 재사용 방지')
   }
-  if (scenario.startsWith('editchange') || scenario.startsWith('editalign') || scenario.startsWith('editrecord') || scenario.startsWith('editrestore') || scenario.startsWith('editnote')) {
-    const test = scenario.startsWith('editnote') ? window.reviewNotesTest :
+  if (scenario.startsWith('editgive') || scenario.startsWith('editchange') || scenario.startsWith('editalign') || scenario.startsWith('editrecord') || scenario.startsWith('editrestore') || scenario.startsWith('editnote')) {
+    const test = scenario.startsWith('editgive') ? window.handoffTest :
+      scenario.startsWith('editnote') ? window.reviewNotesTest :
       scenario.startsWith('editrestore') ? window.restoreTest :
       scenario.startsWith('editrecord') ? window.recordTest :
       scenario.startsWith('editalign') ? window.alignmentTest : window.changesTest
     return test({
       scenario, trace, assert, until, refuse, load, query, go, cut, take, panel, size, snap, click, write,
-      $, all, wait, fit, idle, frame, matchingBoard, setEdit, output,
+      $, all, wait, fit, idle, frame, matchingBoard, setEdit, output, motion, overlay, chat, key,
     })
   }
   if ([

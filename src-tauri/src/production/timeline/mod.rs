@@ -8,6 +8,8 @@ mod editions;
 mod evidence;
 mod exchange;
 mod footage;
+mod handoff;
+mod handoff_map;
 mod note_map;
 mod notes;
 mod plan;
@@ -65,6 +67,9 @@ pub enum Request {
         end: u32,
     },
     Latest,
+    InspectExchange {
+        rev: i64,
+    },
     ReviewBoard {
         rev: i64,
     },
@@ -301,6 +306,14 @@ pub(super) fn available(db: &Connection, w: &Workspace, project: &str) -> Res<Va
                 }
             }
         }
+        if !entries.contains_key("final")
+            && entries
+                .get("exchange")
+                .is_some_and(|v| !v["handoff"]["screen"].is_null())
+        {
+            entries.remove("exchange");
+            invalid = true;
+        }
         if invalid {
             entries.remove("evidence");
         }
@@ -349,6 +362,9 @@ fn save_receipt(db: &Connection, project: &str, key: &str, receipt: &Value) -> R
         .as_i64()
         .ok_or(CHANGED)?;
     if key == "final" {
+        if !data["exchange"]["handoff"]["screen"].is_null() {
+            data.as_object_mut().ok_or(CHANGED)?.remove("exchange");
+        }
         for k in ["verify", "listen", "evidence"] {
             data.as_object_mut().ok_or(CHANGED)?.remove(k);
         }
@@ -543,6 +559,9 @@ impl Backend {
                     .map_err(|_| "이미 출력 또는 검수 작업을 진행하고 있습니다.")?;
                 self.production_scope(p, project, |db, w| restore::write(db, w, project, request))
             }
+            InspectExchange { rev } => {
+                self.production_scope(p, project, |db, w| handoff::inspect(db, w, project, rev))
+            }
             ReviewBoard { rev } => {
                 self.production_scope(p, project, |db, w| notes::board(db, w, project, rev))
             }
@@ -673,10 +692,15 @@ impl Backend {
             .map_err(|_| "이미 출력 또는 검수 작업을 진행하고 있습니다.")?;
         let turn = self.turns.start(&format!("{owner}/edit"))?;
         let (key, slot_index, label, filename, event) = action.specs();
-        let (plan, profile_config, slot, prior, original) =
+        let (plan, profile_config, slot, prior, original, sheet) =
             self.production_scope(p, project, |db, w| {
                 let plan = Plan::load(db, w, project, rev)?;
                 plan.gate(db, w, project, &[])?;
+                let sheet = if action == Product::Exchange {
+                    handoff::confirm(db, project, rev, &plan, hash.as_deref())?
+                } else {
+                    Value::Null
+                };
                 let slot = folder(&plan.root, ws::SLOTS[slot_index])?;
                 let original = edition
                     .map(|(id, hash)| editions::Edition::select(db, project, &plan, id, &hash))
@@ -687,6 +711,7 @@ impl Backend {
                     slot,
                     available(db, w, project)?,
                     original,
+                    sheet,
                 ))
             })?;
         let temp = tempfile::Builder::new()
@@ -726,7 +751,11 @@ impl Backend {
                 subs = render::subtitles(&plan, &out)?;
                 self.production_scope(p, project, |db, w| plan.gate(db, w, project, &gaps))?;
                 if action == Product::Exchange {
-                    exchange::write(&plan, &out, &dest)?
+                    let screen = sheet["screen"]["hash"]
+                        .as_str()
+                        .map(|h| ready(&plan.root, &prior, "final", h))
+                        .transpose()?;
+                    exchange::write(&plan, &out, &dest, &sheet, screen.as_deref())?
                 } else {
                     render::movie(
                         &ctx,
@@ -767,6 +796,10 @@ impl Backend {
                 || temp.path().is_symlink() || out.is_symlink() {
                 return Err(CHANGED.into())
             }
+            if action == Product::Exchange &&
+                handoff::confirm(&tx,project,rev,&current,hash.as_deref())? != sheet {
+                return Err(CHANGED.into())
+            }
             let uses_prior = matches!(action, Product::Evidence | Product::Verify);
             if (uses_prior || original.is_some()) && available(&tx, w, project)? != prior {
                 return Err(CHANGED.into())
@@ -796,6 +829,9 @@ impl Backend {
             if action == Product::Final {
                 // The stamp covers the exact stored JSON, including explicit defaults.
                 event_info["timeline"] = storage::doc(&tx,project,DOC)?["value"]["timeline"].take();
+            }
+            if action == Product::Exchange {
+                event_info["handoff"] = info["handoff"].clone();
             }
             let summary = if let Some(source) = &original {
                 if digest != source.hash || report != source.manifest { return Err(TAMPER.into()) }

@@ -98,7 +98,7 @@ export type Delivery = {
   preview?: Movie
   final?: Movie
   verify?: Comparison
-  exchange?: Receipt
+  exchange?: Receipt & { handoff?: { screen: { id: number } | null } }
   evidence?: Receipt
   listen?: { movie: string; time: number }
 }

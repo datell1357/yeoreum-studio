@@ -367,7 +367,7 @@ function Deliver({
   seek,
   onDelivered,
 }: Pick<Props, 'assembly' | 'catalog' | 'change' | 'produce' | 'seek' | 'onDelivered'> & { frame: number }) {
-  const { query, job, delivery, setDelivery, saveNow } = useSession()
+  const { query, job, delivery, setDelivery, saveNow, dirty } = useSession()
   const { modal, notice } = useStudio()
   const { final, preview, verify, listen, exchange, evidence } = delivery
   const { voice } = catalog
@@ -492,14 +492,25 @@ function Deliver({
       </Group>
       <Group title="외부 편집과 증적">
         <p>
-          다른 곳에서 이어 편집하려면 회차 폴더를 통째로 옮겨 이동용.otio를 여세요. 편집.otio와 FCPXML에는
-          이 Mac의 경로가 들어갑니다. 자막은 SRT, 겹침과 효과는 상세편집.json에서 확인하세요.
+          저장한 편집판에서 화면 효과와 혼합 음향, 자막을 컷별로 확인합니다. 현재 발행한 화면도 함께 보낼 수 있습니다.
         </p>
-        <button className="btn" data-produce="exchange" onClick={() => produce('exchange')}>
+        {dirty && <p className="p-warn">인계를 점검하려면 편집 내용을 먼저 저장하세요.</p>}
+        <button className="btn" disabled={dirty} data-produce="exchange" onClick={() => produce('exchange')}>
           <Download size={15} />
-          OTIO · FCPXML 내보내기
+          OTIO · FCPXML 인계 점검
         </button>
-        {exchange && <OutputRow id="exchange" receipt={exchange} />}
+        {exchange && (
+          <>
+            {exchange.handoff && (
+              <p data-export-screen={exchange.handoff.screen?.id ?? 'original'}>
+                {exchange.handoff.screen
+                  ? '원본 편집본과 발행 화면 #' + exchange.handoff.screen.id + ' 포함'
+                  : '원본 편집본만 포함'}
+              </p>
+            )}
+            <OutputRow id="exchange" receipt={exchange} />
+          </>
+        )}
         <p>기획부터 현재 편집판까지 제작 기록과 파일 목록을 묶습니다. 미확인 자료는 따로 표시합니다.</p>
         <button className="btn" data-produce="evidence" onClick={() => produce('evidence')}>
           <FileCheck2 size={15} />

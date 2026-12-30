@@ -428,6 +428,8 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
     const editor = producer.current
     const data = editor.latest.current
     const plan = await editingOrder(command, editor)
+    if (plan.product === 'exchange' && editor.flags.current.dirty)
+      throw Error('편집 내용을 저장한 뒤 인계 점검을 열어 주세요.')
     if (
       !alive.current ||
       producer.current.latest.current !== data ||
@@ -441,9 +443,11 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
         ? '편집판에 적용할까요?'
         : plan.event
           ? '일정을 추가할까요?'
-          : '이 편집판으로 실행할까요?',
+          : plan.product === 'exchange'
+            ? '외부 편집 인계를 점검할까요?'
+            : '이 편집판으로 실행할까요?',
       note: plan.title,
-      action: plan.next ? '한 건 적용' : '실행',
+      action: plan.next ? '한 건 적용' : plan.product === 'exchange' ? '점검 열기' : '실행',
       run: () => {
         void (async () => {
           const session = producer.current
@@ -469,7 +473,9 @@ export default function Chat({ visible, setVisible, reference, clearReference, d
           } else if (again.product) {
             if (!session.deliverNow.current) throw Error('타임라인 불러오기를 기다리세요.')
             session.deliverNow.current(again.product)
-            respond('실행을 요청했습니다. 결과는 타임라인에서 확인하세요.')
+            respond(again.product === 'exchange'
+              ? '인계 점검을 요청했습니다. 내보내려면 점검창에서 편집본을 선택하고 확인하세요.'
+              : '실행을 요청했습니다. 결과는 타임라인에서 확인하세요.')
           } else if (again.event) {
             await session.job('일정 저장 중', async () => {
               const result = await session.query<{ error: boolean }>({ op: 'schedule', request: again.event })
