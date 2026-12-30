@@ -26,7 +26,7 @@ pub(super) enum Read {
     Edits,
 }
 
-fn is_current(row: &Edition, receipt: &Value) -> bool {
+pub(super) fn is_current(row: &Edition, receipt: &Value) -> bool {
     receipt["file"] == row.file
         && receipt["rev"] == row.rev
         && receipt["hash"] == row.hash
@@ -51,7 +51,7 @@ pub(super) fn candidates(db: &Connection, w: &Workspace, project: &str, rev: i64
 
 // The current timeline is evidence for a legacy export only when the stamp matches.
 // For a different stamp, recover the exact saved JSON and revalidate all original ranges.
-fn earlier_plan(
+pub(super) fn earlier_plan(
     db: &Connection,
     w: &Workspace,
     project: &str,

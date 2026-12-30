@@ -8,6 +8,8 @@ mod editions;
 mod evidence;
 mod exchange;
 mod footage;
+mod note_map;
+mod notes;
 mod plan;
 mod player;
 mod relink;
@@ -63,6 +65,12 @@ pub enum Request {
         end: u32,
     },
     Latest,
+    ReviewBoard {
+        rev: i64,
+    },
+    ReviewFrame(notes::Frame),
+    ReviewAdd(notes::Add),
+    ReviewUpdate(notes::Update),
     RestoreOptions {
         rev: i64,
     },
@@ -534,6 +542,19 @@ impl Backend {
                     .try_lock()
                     .map_err(|_| "이미 출력 또는 검수 작업을 진행하고 있습니다.")?;
                 self.production_scope(p, project, |db, w| restore::write(db, w, project, request))
+            }
+            ReviewBoard { rev } => {
+                self.production_scope(p, project, |db, w| notes::board(db, w, project, rev))
+            }
+            ReviewFrame(frame) => {
+                self.production_scope(p, project, |db, w| frame.read(db, w, project))
+            }
+            ReviewAdd(_) | ReviewUpdate(_) => {
+                let _guard = self
+                    .producer
+                    .try_lock()
+                    .map_err(|_| "이미 출력 또는 검수 작업을 진행하고 있습니다.")?;
+                self.production_scope(p, project, |db, w| notes::write(db, w, project, request))
             }
             ChangeCandidates { rev } => {
                 self.production_scope(p, project, |db, w| changes::candidates(db, w, project, rev))

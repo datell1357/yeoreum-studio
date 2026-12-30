@@ -45,6 +45,7 @@ import {
 } from './timeline'
 
 import { CueEditor } from './CueEditor'
+import { ReviewNotes } from './ReviewNotes'
 import { Changes } from './Changes.tsx'
 import { RestoreEdit } from './RestoreEdit'
 import { Editions } from './Editions'
@@ -393,6 +394,7 @@ function Deliver({
   return (
     <>
       <Group title="영상 출력" extra={<span>24fps · 48kHz</span>}>
+        <ReviewNotes frame={frame} seek={seek} />
         <Segments
           options={['16:9', '9:16', '1:1']}
           value={assembly.aspect}
@@ -549,6 +551,7 @@ export function AssemblyPanel(props: Props) {
         <fieldset disabled={!!busy}>
           {!hit || !clip ? (
             <Group title="확정 영상">
+              {panel === '출력' && <ReviewNotes frame={0} seek={seek} />}
               <p>05 검수에서 채택하고 잠근 영상을 골라 타임라인에 추가하세요.</p>
               <button className="btn" onClick={() => go(5)}>
                 검수 열기

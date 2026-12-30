@@ -61,6 +61,8 @@ export function verifyBundle(app, version, { stapled = false } = {}) {
     'editrecordprep',
     'editrestoreverify',
     'restoreTest',
+    'reviewNotesTest',
+    'editnotemake',
     'editalignmix',
     'editchangeprep',
     'editeditions',

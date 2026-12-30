@@ -108,8 +108,14 @@ pub fn audit(
         "previs_staged" => (3, "human"),
         "prompt_versioned" | "take_generated" => (4, "agent_assisted"),
         "take_reviewed" | "take_locked" | "feedback_approved" => (5, "human"),
-        "timeline_edited" | "timeline_exported" | "copyright_exported" | "voice_confirmed"
-        | "calendar_changed" | "backup_restored" => (6, "human"),
+        "timeline_edited"
+        | "timeline_exported"
+        | "copyright_exported"
+        | "voice_confirmed"
+        | "calendar_changed"
+        | "backup_restored"
+        | "review_note_added"
+        | "review_note_updated" => (6, "human"),
         "audio_transcribed" => (6, "system_gate"),
         _ => return Err("허용되지 않은 기록입니다.".into()),
     };

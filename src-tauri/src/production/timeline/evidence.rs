@@ -53,7 +53,7 @@ fn write_json(dir: &Path, name: &str, mut value: Value) -> Res<()> {
 }
 fn events(db: &Connection, project: &str) -> Res<Vec<Value>> {
     let mut q=db.prepare("SELECT id,step_no,actor,event_type,target_id,summary_ko,artifact_sha256,created_at
-        FROM audit_events WHERE project_id=? AND event_type NOT IN ('calendar_changed','backup_restored') ORDER BY id").map_err(msg)?;
+        FROM audit_events WHERE project_id=? AND event_type NOT IN ('calendar_changed','backup_restored','review_note_added','review_note_updated') ORDER BY id").map_err(msg)?;
     let rows=q.query_map([project], |r|Ok(json!({"id":r.get::<_,i64>(0)?,"step":r.get::<_,u32>(1)?,
         "actor":r.get::<_,String>(2)?,"kind":r.get::<_,String>(3)?,"target":r.get::<_,String>(4)?,
         "summary":r.get::<_,String>(5)?,"hash":r.get::<_,Option<String>>(6)?,"time":r.get::<_,i64>(7)?}))).map_err(msg)?;
