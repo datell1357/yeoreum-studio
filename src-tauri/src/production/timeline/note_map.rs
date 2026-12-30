@@ -21,7 +21,7 @@ fn origin(clip: &plan::Clip) -> Origin<'_> {
 fn length(edit: &plan::Edit) -> Res<u32> {
     let mut total = 0;
     for clip in &edit.clips {
-        if clip.start >= clip.end || clip.end > 14_400 || clip.len() > 86_400 - total {
+        if clip.start >= clip.end || clip.end > 86_400 || clip.len() > 86_400 - total {
             return Err("원본 영상 구간과 편집 길이를 확인하세요.".into());
         }
         total += clip.len();

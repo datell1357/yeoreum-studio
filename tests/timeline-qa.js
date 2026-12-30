@@ -24,6 +24,12 @@ window.timelineTest = async function ({
   const send = (action) => window.__TAURI_INTERNALS__.invoke('studio', { request: { profile, action } })
   const snapshot = () => send({ type: 'snapshot' })
   const project = (await snapshot()).profile.prefs.project
+  if (scenario==='editgetnew') {
+    await size(1280,800)
+    const made=await send({type:'create',input:{title:'인계 수신 시험',summary:'다른 회차로 받은 한 파일',area:'',series:true,parent:null}})
+    assert(made.project && made.project!==project && made.snapshot.profile.prefs.project===made.project,'기존 편집 이력이 없는 새 회차 생성')
+    return
+  }
   const query = (task) => send({ type: 'production', project, task })
   const load = () => query({ op: 'load' })
   const task = (op, kind, params = {}) => query({ op, request: { kind, ...params } })
@@ -1741,8 +1747,9 @@ window.timelineTest = async function ({
     trace.unique = await output(await setEdit(board, many))
     assert(trace.unique.reusedParts === 0 && trace.unique.frames === 117, '서로 다른 9개 부분 재사용 방지')
   }
-  if (scenario.startsWith('editpack') || scenario.startsWith('editgive') || scenario.startsWith('editchange') || scenario.startsWith('editalign') || scenario.startsWith('editrecord') || scenario.startsWith('editrestore') || scenario.startsWith('editnote')) {
-    const test = scenario.startsWith('editpack') ? window.portableTest :
+  if (scenario.startsWith('editget') || scenario.startsWith('editpack') || scenario.startsWith('editgive') || scenario.startsWith('editchange') || scenario.startsWith('editalign') || scenario.startsWith('editrecord') || scenario.startsWith('editrestore') || scenario.startsWith('editnote')) {
+    const test = scenario.startsWith('editget') ? window.receiveTest :
+      scenario.startsWith('editpack') ? window.portableTest :
       scenario.startsWith('editgive') ? window.handoffTest :
       scenario.startsWith('editnote') ? window.reviewNotesTest :
       scenario.startsWith('editrestore') ? window.restoreTest :
@@ -1751,6 +1758,7 @@ window.timelineTest = async function ({
     return test({
       scenario, trace, assert, until, refuse, load, query, go, cut, take, panel, size, snap, click, write,
       $, all, wait, fit, idle, frame, matchingBoard, setEdit, output, motion, overlay, chat, key,
+      press, seek, save, render, dismiss, err,
     })
   }
   if ([

@@ -16,6 +16,7 @@ mod plan;
 mod player;
 mod portable;
 mod portable_archive;
+mod receive;
 mod relink;
 mod render;
 mod restore;
@@ -46,6 +47,17 @@ const TAMPER: &str = "출력 파일이 없거나 발행한 내용과 다릅니�
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Catalog,
+    ReceiveList,
+    InspectReceived {
+        name: String,
+        rev: i64,
+    },
+    ReceiveEdit {
+        name: String,
+        rev: i64,
+        token: String,
+        approved: bool,
+    },
     FootageList,
     FootageInfo {
         name: String,
@@ -474,6 +486,10 @@ impl Backend {
         use Request::*;
         let p = Some(profile);
         match request {
+            ReceiveList => self.production_scope(p, project, |db, w| receive::list(db, w, project)),
+            InspectReceived { .. } | ReceiveEdit { .. } => {
+                self.receive(app, owner, profile, project, request)
+            }
             FootageList => {
                 self.production_scope(p, project, |db, w| takes::incoming_files(db, w, project))
             }

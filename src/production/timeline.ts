@@ -4,6 +4,7 @@ import type { Query } from './session.ts'
 export type Speech = { script: string; reading: string }
 export type Source = {
   camera?: boolean
+  received?: boolean
   id: string
   scene: string
   label: string

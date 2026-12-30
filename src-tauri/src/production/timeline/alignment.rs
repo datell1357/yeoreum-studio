@@ -26,7 +26,7 @@ fn track<'a>(
     let mut ranges = Vec::with_capacity(edit.clips.len());
     let mut count = 0u32;
     for clip in &edit.clips {
-        if clip.start >= clip.end || clip.end > 14_400 || clip.len() > 86_400 - count {
+        if clip.start >= clip.end || clip.end > 86_400 || clip.len() > 86_400 - count {
             return Err("원본 영상 구간과 편집 길이를 확인하세요.".into());
         }
         count += clip.len();

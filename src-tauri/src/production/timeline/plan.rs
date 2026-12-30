@@ -119,7 +119,7 @@ impl Edit {
             _ => (short, short),
         }
     }
-    fn validate(&self) -> Res<()> {
+    pub(super) fn validate(&self) -> Res<()> {
         if !matches!(self.aspect.as_str(), "16:9" | "9:16" | "1:1")
             || !matches!(self.size, 480 | 720 | 1080)
             || self.clips.len() > 512
@@ -128,7 +128,7 @@ impl Edit {
         }
         for clip in &self.clips {
             if uuid::Uuid::parse_str(&clip.take).is_err()
-                || clip.end > 14400
+                || clip.end > 86_400
                 || clip.start >= clip.end
                 || clip.level > 150
                 || clip.volume > 150
@@ -192,7 +192,7 @@ impl Edit {
             if uuid::Uuid::parse_str(&c.take).is_err()
                 || c.at < stop
                 || c.at >= frames
-                || c.end > 14400
+                || c.end > 86_400
                 || c.start >= c.end
                 || c.end - c.start > frames - c.at
                 || !placement(c.x, c.y, c.scale, c.opacity)
@@ -374,6 +374,7 @@ pub(super) fn catalog(db: &Connection, w: &Workspace, project: &str) -> Res<Valu
         list.push(
             json!({"id":id,"scene":s.take.scene,"label":s.label,"model":s.model,"code":s.take.code,
             "version":s.version_no,"first":s.first,"camera":s.adapter=="camera","frames":s.frames,
+            "received":s.adapter=="camera" && s.take.report["received"].is_object(),
             "width":s.width,"height":s.height,"proof":s.proof,"speech":s.take.report["speech"]}),
         );
     }

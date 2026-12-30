@@ -94,7 +94,9 @@ fn registered(
     };
     let first = number("start")?;
     let frames = number("end")?;
-    if first >= frames || frames > number("frames")? || frames > 14400 {
+    let received = data["received"].is_object();
+    let limit = if received { 86_400 } else { 14_400 };
+    if first >= frames || frames > number("frames")? || frames > limit {
         return Err(CHANGED.into());
     }
     let source = plan::Source {
@@ -112,7 +114,12 @@ fn registered(
             refs: json!([]),
             report: data.clone(),
         },
-        model: "촬영 원본".into(),
+        model: if received {
+            "인계 영상"
+        } else {
+            "촬영 원본"
+        }
+        .into(),
         platform: "로컬".into(),
         label: name,
         first,

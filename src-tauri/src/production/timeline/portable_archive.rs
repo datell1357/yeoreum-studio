@@ -1,4 +1,4 @@
-//! 현재 발행본과 선택한 자막만 담는 OTIOZ 1.0.0 저장기.
+//! 현재 발행본과 선택한 자막만 담는 OTIOZ 1.0.0 저장기와 판독기.
 use super::*;
 use std::{
     io::Seek,
@@ -9,7 +9,19 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod receive;
+pub(super) use self::receive::read_received;
+
+pub(super) struct Received {
+    pub(super) otio: Vec<u8>,
+    pub(super) captions: Vec<(&'static str, Vec<u8>)>,
+    pub(super) movie_hash: String,
+}
+
 const ARCHIVE: &str = "bundle.zip";
+const VERSION: &str = "version.txt";
+const VERSION_BYTES: &[u8] = b"1.0.0";
+const CONTENT: &str = "content.otio";
 const VIDEO: &str = "media/final.mp4";
 const OUTPUT_NAME: &str = "발행본.otioz";
 const STORE: &str = "인계 파일을 만들 수 없습니다. 저장 공간과 폴더를 확인하세요.";
@@ -26,7 +38,7 @@ fn documents<'a>(otio: &'a [u8], captions: &'a [(&str, Vec<u8>)]) -> Res<Vec<Doc
     if otio.is_empty() || captions.len() > SUBTITLES.len() {
         return Err(DAMAGED.into());
     }
-    let mut docs: Vec<Document<'a>> = vec![("version.txt", b"1.0.0"), ("content.otio", otio)];
+    let mut docs: Vec<Document<'a>> = vec![(VERSION, VERSION_BYTES), (CONTENT, otio)];
     for (lang, name) in SUBTITLES {
         if let Some((_, bytes)) = captions.iter().find(|(key, _)| *key == lang) {
             if bytes.is_empty() {
@@ -42,7 +54,7 @@ fn documents<'a>(otio: &'a [u8], captions: &'a [(&str, Vec<u8>)]) -> Res<Vec<Doc
     Ok(docs)
 }
 
-fn open(path: &Path, directory: bool) -> Res<fs::File> {
+fn check_path(path: &Path) -> Res<()> {
     if !path.is_absolute()
         || path
             .components()
@@ -50,6 +62,11 @@ fn open(path: &Path, directory: bool) -> Res<fs::File> {
     {
         return Err(DENIED.into());
     }
+    Ok(())
+}
+
+fn open(path: &Path, directory: bool) -> Res<fs::File> {
+    check_path(path)?;
     let mut flags = libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK;
     if directory {
         flags |= libc::O_DIRECTORY;
@@ -66,6 +83,7 @@ fn open(path: &Path, directory: bool) -> Res<fs::File> {
 }
 
 fn create(path: &Path) -> Res<fs::File> {
+    check_path(path)?;
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -75,8 +93,9 @@ fn create(path: &Path) -> Res<fs::File> {
         .map_err(|_| STORE.into())
 }
 
-fn unchanged(path: &Path, before: &fs::Metadata) -> Res<()> {
-    let after = open(path, before.is_dir())?.metadata().map_err(msg)?;
+fn unchanged(path: &Path, before: &fs::Metadata) -> Res<fs::File> {
+    let file = open(path, before.is_dir())?;
+    let after = file.metadata().map_err(msg)?;
     if before.dev() != after.dev()
         || before.ino() != after.ino()
         || (!before.is_dir()
@@ -88,7 +107,7 @@ fn unchanged(path: &Path, before: &fs::Metadata) -> Res<()> {
     {
         return Err(TAMPER.into());
     }
-    Ok(())
+    Ok(file)
 }
 
 // 파일이 읽는 도중 늘어나도 처음 확인한 길이까지만 처리한다.
@@ -158,38 +177,64 @@ fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from(short(bytes, at)) | (u32::from(short(bytes, at + 2)) << 16)
 }
 
-// -X -0으로 만든 단일 디스크 저장 형식만 읽는다. 길이와 경로는 묶음에서 가져오지 않는다.
-// ZIP64의 확장 값은 원본 길이, 저장 길이, 로컬 헤더 위치 중 32비트를 넘는 순서다.
-fn header(file: &mut impl Read, member: &Member, offset: Option<u64>) -> Res<()> {
+struct Header {
+    name: &'static str,
+    fields: [u8; 26],
+    offset: Option<u32>,
+}
+
+// 로컬과 중앙 헤더의 공통 필드와 허용된 이름만 읽는다. 확장 필드는 저장기에서만 처리한다.
+fn read_header(file: &mut impl Read, central: bool) -> Res<Header> {
     let magic = block::<4>(file)?;
-    if offset.is_some() {
-        if &magic != b"PK\x01\x02" {
+    if central {
+        if &magic != b"PK\x01\x02" || block::<2>(file)?[1] != 3 {
             return Err(DAMAGED.into());
         }
-        block::<2>(file)?; // 만든 프로그램 버전
     } else if &magic != b"PK\x03\x04" {
         return Err(DAMAGED.into());
     }
     let h = block::<26>(file)?;
-    if short(&h, 2) & !0x0806 != 0
-        || short(&h, 4) != 0
-        || usize::from(short(&h, 22)) != member.name.len()
-    {
+    if short(&h, 2) & !0x0806 != 0 || short(&h, 4) != 0 {
         return Err(DAMAGED.into());
     }
-    let mut sizes = vec![(word(&h, 18), member.size), (word(&h, 14), member.size)];
-    if let Some(offset) = offset {
+    let offset = if central {
         let tail = block::<14>(file)?;
-        // 주석, 다른 디스크, 디렉터리 및 심볼릭 링크를 허용하지 않는다.
-        if word(&tail, 0) != 0 || short(&tail, 8) & libc::S_IFMT != libc::S_IFREG {
+        // 주석, 다른 디스크, 볼륨·디렉터리·재분석 지점, Unix 링크와 특수 파일을 거부한다.
+        if word(&tail, 0) != 0
+            || short(&tail, 6) & 0x418 != 0
+            || short(&tail, 8) & libc::S_IFMT != libc::S_IFREG
+        {
             return Err(DAMAGED.into());
         }
-        sizes.push((word(&tail, 10), offset));
-    }
-    let mut name = vec![0; member.name.len()];
-    file.read_exact(&mut name).map_err(|_| DAMAGED)?;
-    if name != member.name.as_bytes() {
+        Some(word(&tail, 10))
+    } else {
+        None
+    };
+    let mut buf = [0; 32];
+    let bytes = buf.get_mut(..usize::from(short(&h, 22))).ok_or(DAMAGED)?;
+    file.read_exact(bytes).map_err(|_| DAMAGED)?;
+    let name = [VERSION, CONTENT, VIDEO]
+        .into_iter()
+        .chain(SUBTITLES.map(|(_, name)| name))
+        .find(|name| name.as_bytes() == bytes)
+        .ok_or(DAMAGED)?;
+    Ok(Header {
+        name,
+        fields: h,
+        offset,
+    })
+}
+
+// ZIP64의 확장 값은 원본 길이, 저장 길이, 로컬 헤더 위치 중 32비트를 넘는 순서다.
+fn header(file: &mut impl Read, member: &Member, offset: Option<u64>) -> Res<()> {
+    let entry = read_header(file, offset.is_some())?;
+    if entry.name != member.name {
         return Err(DAMAGED.into());
+    }
+    let h = entry.fields;
+    let mut sizes = vec![(word(&h, 18), member.size), (word(&h, 14), member.size)];
+    if let Some(pair) = entry.offset.zip(offset) {
+        sizes.push(pair);
     }
     let extra = short(&h, 24);
     let mut remaining = extra;
@@ -232,10 +277,14 @@ fn verify(file: &mut fs::File, members: &[Member], check: &impl Fn() -> Res<()>)
     for (member, offset) in members.iter().zip(offsets) {
         header(file, member, Some(offset))?;
     }
+    verify_end(file, directory, members.len() as u64, true)?;
+    check()
+}
+
+fn verify_end(file: &mut fs::File, directory: u64, count: u64, allow_zip64: bool) -> Res<()> {
     let end = file.stream_position().map_err(msg)?;
-    let count = members.len() as u64;
     let mut magic = block::<4>(file)?;
-    let zip64 = &magic == b"PK\x06\x06";
+    let zip64 = allow_zip64 && &magic == b"PK\x06\x06";
     if zip64 {
         if u64::from_le_bytes(block(file)?) != 44 {
             return Err(DAMAGED.into());
@@ -270,7 +319,7 @@ fn verify(file: &mut fs::File, members: &[Member], check: &impl Fn() -> Res<()>)
     {
         return Err(DAMAGED.into());
     }
-    check()
+    Ok(())
 }
 
 fn command(tool: &str, dir: &Path) -> Command {
@@ -426,6 +475,8 @@ mod tests {
     use super::*;
     use std::{cell::Cell, os::unix::fs::symlink};
 
+    mod received;
+
     const MOVIE: &[u8] = b"test\x00\xffPK\x03\x04";
     const OTIO: &[u8] = br#"{"test":"media/final.mp4"}"#;
 
@@ -490,6 +541,15 @@ mod tests {
             }
             assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
             assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 1);
+
+            let extracted = root.join("받은 영상.mp4");
+            let received = read_received(&target, &extracted, &|| Ok(())).unwrap();
+            captions.reverse();
+            assert_eq!(received.otio, OTIO);
+            assert_eq!(received.captions, captions);
+            assert_eq!(received.movie_hash, ws::sha(MOVIE));
+            assert_eq!(fs::read(extracted).unwrap(), MOVIE);
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
         }
     }
 

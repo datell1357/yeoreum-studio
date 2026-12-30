@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ChevronLeft,
   ChevronRight,
   Clapperboard,
+  FileArchive,
   Film,
   Layers3,
   Pause,
@@ -51,9 +52,11 @@ import { PortableReview } from './PortableReview'
 import { ExchangeReview } from './ExchangeReview'
 import './assembly.css'
 
+const ReceiveEdit = lazy(() => import('./ReceiveEdit'))
+const localLabel = (s: Source) => s.received ? '인계 영상' : '촬영 원본'
 const references = (s: Source) =>
   s.camera
-    ? s.label + ' · 촬영 원본 ' + s.first + '~' + s.frames + ' f'
+    ? s.label + ' · ' + localLabel(s) + ' ' + s.first + '~' + s.frames + ' f'
     : s.label + ' · ' + s.code + ' · v' + pad(s.version) + (s.first ? ' · 앞 0.5초 제외' : '')
 const bounded = (frame: number, frames: number) => Math.max(0, Math.min(frame, frames - 1))
 
@@ -72,6 +75,7 @@ export default function Assembly() {
     revisionOrigin,
     setRevisionOrigin,
     query,
+    save,
     saveNow,
     dirty,
     rev: savedRev,
@@ -89,14 +93,15 @@ export default function Assembly() {
   const [mode, view] = useState<'preview' | 'final' | 'source'>(
     delivery.final ? 'final' : delivery.preview ? 'preview' : 'source'
   )
-  const [review, showReview] = useState<'exchange' | 'portable' | null>(null)
-  const returnTo = useRef<'chat' | 'exchange' | 'portable' | null>(null)
+  const [review, showReview] = useState<'exchange' | 'portable' | 'receive' | null>(null)
+  const returnTo = useRef<'chat' | typeof review>(null)
   const [running, mark] = useState<Product>()
   const video = useRef<HTMLVideoElement>(null),
     auto = useRef(false)
   const [playError, setPlayError] = useState('')
   const assembly = useMemo(() => body.timeline ?? emptyAssembly(shot.aspect), [body.timeline, shot.aspect])
   const { entries, frames } = useMemo(() => spans(assembly.clips), [assembly])
+  const vacant = !entries.length && !assembly.cues?.length && !assembly.overlays?.length
   const [position, head] = useState(() => revisionFrame(entries, revisionOrigin))
   useEffect(() => {
     if (revisionOrigin) setRevisionOrigin(null)
@@ -331,6 +336,17 @@ export default function Assembly() {
   }
   useLayoutEffect(() => {
     if (review || !returnTo.current) return
+    if (returnTo.current === 'receive') {
+      if (busy || (!catalog && !failure)) return
+      const target = document.querySelector<HTMLElement>(
+        frames
+          ? '.assembly .video-track[aria-pressed="true"]'
+          : '[data-receive="open"]:enabled, [data-receive="save"]:enabled'
+      )
+      returnTo.current = null
+      target?.focus({ preventScroll: true })
+      return
+    }
     const chat = returnTo.current === 'chat' && document.querySelector<HTMLElement>('.chat textarea')
     const origin = chat && chat.getClientRects().length
       ? chat
@@ -339,9 +355,20 @@ export default function Assembly() {
         )
     returnTo.current = null
     origin?.focus({ preventScroll: true })
-  }, [review])
+  }, [review, busy, catalog, failure, frames])
   function closeReview() {
     showReview(null)
+  }
+  function received(id: string) {
+    closeReview()
+    monitor('source')
+    head(0)
+    choose(id)
+    // 새 원본이 없는 이전 목록으로 가져온 컷을 판정하지 않는다.
+    setCatalog(undefined)
+    problem('')
+    refresh((n) => n + 1)
+    panelOpen('편집')
   }
   function produce(key: Product, autoplay = false, checked?: string, fromChat = false) {
     if (!frames || busy) return
@@ -420,6 +447,11 @@ export default function Assembly() {
   const width = assembly.aspect === '9:16' ? 9 / 16 : assembly.aspect === '16:9' ? 16 / 9 : 1
   return (
     <div className="assembly" data-frames={frames}>
+      {review === 'receive' && (
+        <Suspense fallback={<Busy>인계 창 준비 중</Busy>}>
+          <ReceiveEdit close={closeReview} done={received} />
+        </Suspense>
+      )}
       {review === 'portable' && (
         <PortableReview
           close={closeReview}
@@ -527,18 +559,50 @@ export default function Assembly() {
               ? '위에서 컷 하나를 추가하거나 씬마다 최근 확정한 영상을 한 번에 조립할 수 있습니다.'
               : '촬영 원본을 불러오거나 05 검수에서 영상을 채택하고 잠그세요.'}
           </p>
-          {selected?.camera ? (
-            <button className="btn primary" onClick={() => add(false)}>
-              촬영 원본 추가
-            </button>
-          ) : selected ? (
-            <button className="btn primary" onClick={() => add(true)}>
-              확정 영상 {assemble(catalog!.list).length}컷 조립
-            </button>
-          ) : (
-            <button className="btn" onClick={() => go(5)}>
-              검수로 이동
-            </button>
+          <div className="row" style={{ flexWrap: 'wrap', justifyContent: 'center' }}>
+            {selected?.camera ? (
+              <button className="btn primary" onClick={() => add(false)}>
+                {localLabel(selected)} 추가
+              </button>
+            ) : selected ? (
+              <button className="btn primary" onClick={() => add(true)}>
+                확정 영상 {assemble(catalog!.list).length}컷 조립
+              </button>
+            ) : (
+              <button className="btn" onClick={() => go(5)}>
+                검수로 이동
+              </button>
+            )}
+            {vacant && (
+              <button
+                className="btn"
+                data-receive="open"
+                aria-haspopup="dialog"
+                disabled={!!busy || !!review || !savedRev || dirty}
+                onClick={() => {
+                  returnTo.current = 'receive'
+                  showReview('receive')
+                }}
+              >
+                <FileArchive size={16} aria-hidden="true" />인계본 열기
+              </button>
+            )}
+          </div>
+          {vacant && (!savedRev || dirty) && (
+            <>
+              <p>{dirty ? '저장하지 않은 변경 사항이 있습니다.' : '인계본을 열기 전에 이 회차의 작업판을 저장하세요.'}</p>
+              <button
+                className="btn"
+                data-receive="save"
+                disabled={!!busy}
+                onClick={() => {
+                  returnTo.current = 'receive'
+                  void save()
+                }}
+              >
+                {dirty ? '변경 사항 먼저 저장' : '작업판 먼저 저장'}
+              </button>
+            </>
           )}
         </Empty>
       ) : (
@@ -550,7 +614,7 @@ export default function Assembly() {
               </span>
               <span className="truncate">{source?.label ?? '원본 확인'}</span>
               {source?.camera ? (
-                <small>촬영 원본</small>
+                <small>{localLabel(source)}</small>
               ) : source?.first ? (
                 <small>앞 0.5초 제외</small>
               ) : null}

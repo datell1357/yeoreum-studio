@@ -61,7 +61,7 @@ export function RevisionPlan({ hit, source, trim, speech }: Props) {
         <span>{target ? '유료 견적 미확정' : '분기 불가'}</span>
         <small>
           {source.camera
-            ? '촬영 원본에는 발행판이 없습니다.'
+            ? source.received ? '인계 영상에는 원본 생성 기록이 없습니다.' : '촬영 원본에는 발행판이 없습니다.'
             : target
               ? `${target.code} · v${pad(target.version.number)} 기준으로 이 씬만 새 판 작성`
               : '발행판과 확정 잠금을 다시 확인하세요.'}

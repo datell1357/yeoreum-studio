@@ -325,7 +325,7 @@ function SoundAndFades({ clip, patch }: { clip: Clip; patch: Patch }) {
 }
 
 const overlayLabel = (s: Source) =>
-  s.label + ' · ' + (s.camera ? '촬영 원본' : s.code + ' · v' + pad(s.version))
+  s.label + ' · ' + (s.camera ? s.model : s.code + ' · v' + pad(s.version))
 
 function Overlays({ assembly, catalog, frame, seek, change }: Props) {
   const layers = assembly.overlays ?? []

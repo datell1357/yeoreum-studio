@@ -613,7 +613,7 @@ export function AssemblyPanel(props: Props) {
                   {!source && <option value={clip.take}>원본 확인 필요</option>}
                   {catalog.list.map((s) => (
                     <option disabled={!playable(s)} key={s.id} value={s.id}>
-                      {s.label} · {s.camera ? '촬영 원본' : s.code + ' · v' + pad(s.version)}
+                      {s.label} · {s.camera ? s.model : s.code + ' · v' + pad(s.version)}
                     </option>
                   ))}
                 </select>

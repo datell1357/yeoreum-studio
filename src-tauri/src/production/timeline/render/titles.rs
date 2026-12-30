@@ -211,7 +211,7 @@ impl<'a> Tracks<'a> {
     }
 }
 
-fn stamp(frame: u32) -> String {
+pub(in crate::production::timeline) fn stamp(frame: u32) -> String {
     let ms = (u64::from(frame) * 1000 + 12) / 24;
     format!(
         "{:02}:{:02}:{:02},{:03}",

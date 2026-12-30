@@ -9,6 +9,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
+pub(super) use titles::stamp as subtitle_stamp;
 pub(super) use titles::{captions_at, check_subtitles, compare_captions};
 
 pub(super) struct Job<'a> {
@@ -390,7 +391,7 @@ pub(super) fn movie(
     wav: &Path,
     result: &Path,
 ) -> Res<Value> {
-    let output = Output::for_plan(plan, preview);
+    let output = Output::for_edit(&plan.edit, preview);
     let parts = parts::split(&plan.edit)?;
     if parts.is_empty() {
         return Err(INVALID.into());
@@ -409,8 +410,8 @@ pub(super) fn movie(
 }
 
 impl Output {
-    fn for_plan(plan: &Plan, preview: bool) -> Self {
-        let (w, h) = plan.edit.dimensions(preview);
+    fn for_edit(edit: &plan::Edit, preview: bool) -> Self {
+        let (w, h) = edit.dimensions(preview);
         Self {
             w,
             h,
@@ -426,24 +427,44 @@ impl Output {
 }
 
 pub(super) fn inspect(ctx: &Job, plan: &Plan, preview: bool, result: &Path) -> Res<Value> {
-    let (w, h) = plan.edit.dimensions(preview);
-    let frames = plan.edit.frames();
-    let probe = ctx.probe(result, true)?;
+    inspect_tracks(ctx, &plan.edit, preview, result, true)
+}
+
+// All studio masters use 48 kHz AAC-LC. A 24 fps picture frame covers
+// 2,000 samples. Count decoded blocks as well as the container duration.
+fn complete_audio(a: &Value, frames: u32) -> bool {
+    let blocks = a["nb_read_frames"]
+        .as_str()
+        .and_then(|s| s.parse::<u64>().ok());
+    blocks == Some((u64::from(frames) * 2000).div_ceil(1024))
+}
+
+pub(super) fn inspect_tracks(
+    ctx: &Job,
+    edit: &plan::Edit,
+    preview: bool,
+    result: &Path,
+    decode: bool,
+) -> Res<Value> {
+    let (w, h) = edit.dimensions(preview);
+    let frames = edit.frames();
+    let probe = ctx.probe(result, decode)?;
     let streams = items(&probe["streams"])?;
     let [v, a] = streams else {
         return Err(PROBE.into());
     };
-    Output::for_plan(plan, preview).check_video(v, frames, true)?;
+    Output::for_edit(edit, preview).check_video(v, frames, decode)?;
     if a["codec_name"] != "aac"
         || a["sample_rate"] != "48000"
         || a["channels"] != 2
+        || (decode && !complete_audio(a, frames))
         || (seconds(a)? - f64::from(frames) / 24.).abs() > 1024. / 48000. + 0.001
     {
         return Err(PROBE.into());
     }
     Ok(
         json!({"width":w,"height":h,"fps":24,"videoSec":seconds(v)?,"audioSec":seconds(a)?,
-        "burn":plan.edit.burn}),
+        "burn":edit.burn}),
     )
 }
 
@@ -467,6 +488,14 @@ mod tests {
             .collect();
         serde_json::from_value(json!({"clips":clips,"aspect":"16:9","size":480,"burn":true}))
             .unwrap()
+    }
+
+    #[test]
+    fn audio_requires_the_last_decoded_block() {
+        assert!(!complete_audio(&json!({"duration":"7.0"}), 168));
+        assert!(!complete_audio(&json!({"nb_read_frames":"328"}), 168));
+        assert!(complete_audio(&json!({"nb_read_frames":"329"}), 168));
+        assert!(complete_audio(&json!({"nb_read_frames":"125"}), 64));
     }
 
     #[test]
