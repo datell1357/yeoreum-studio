@@ -47,6 +47,7 @@ import { revisionFrame } from './revision'
 import { Picture, Tracks, RenderedStill } from './Tracks'
 import { CameraSource } from './CameraSource'
 import { CameraRelink } from './CameraRelink'
+import { PortableReview } from './PortableReview'
 import { ExchangeReview } from './ExchangeReview'
 import './assembly.css'
 
@@ -88,8 +89,8 @@ export default function Assembly() {
   const [mode, view] = useState<'preview' | 'final' | 'source'>(
     delivery.final ? 'final' : delivery.preview ? 'preview' : 'source'
   )
-  const [review, showReview] = useState(false)
-  const returnTo = useRef<'chat' | 'output' | null>(null)
+  const [review, showReview] = useState<'exchange' | 'portable' | null>(null)
+  const returnTo = useRef<'chat' | 'exchange' | 'portable' | null>(null)
   const [running, mark] = useState<Product>()
   const video = useRef<HTMLVideoElement>(null),
     auto = useRef(false)
@@ -333,12 +334,14 @@ export default function Assembly() {
     const chat = returnTo.current === 'chat' && document.querySelector<HTMLElement>('.chat textarea')
     const origin = chat && chat.getClientRects().length
       ? chat
-      : document.querySelector<HTMLElement>('[data-produce="exchange"]')
+      : document.querySelector<HTMLElement>(
+          returnTo.current === 'portable' ? '[data-produce="portable"]' : '[data-produce="exchange"]'
+        )
     returnTo.current = null
     origin?.focus({ preventScroll: true })
   }, [review])
   function closeReview() {
-    showReview(false)
+    showReview(null)
   }
   function produce(key: Product, autoplay = false, checked?: string, fromChat = false) {
     if (!frames || busy) return
@@ -351,15 +354,16 @@ export default function Assembly() {
       problem('원본이나 확인 범위를 벗어난 컷이 있습니다. 05에서 확인하거나 06에서 구간을 줄이세요.')
       return
     }
-    if (key === 'exchange') {
+    const inspect = key === 'exchange' || key === 'portable'
+    if (inspect) {
       if (dirty) {
         notice('편집 내용을 저장한 뒤 인계 점검을 열어 주세요.', true)
         return
       }
       if (!checked) {
-        returnTo.current = fromChat ? 'chat' : 'output'
+        returnTo.current = fromChat ? 'chat' : key
         panelOpen('출력')
-        showReview(true)
+        showReview(key)
         return
       }
     }
@@ -367,7 +371,7 @@ export default function Assembly() {
     problem('')
     void job(actions[key] + ' 처리 중', async () => {
       try {
-        const rev = key === 'exchange' ? savedRev : await saveNow()
+        const rev = inspect ? savedRev : await saveNow()
         const data = await runTimeline<Delivery>(query, 'produce', {
           rev,
           action: key,
@@ -416,7 +420,16 @@ export default function Assembly() {
   const width = assembly.aspect === '9:16' ? 9 / 16 : assembly.aspect === '16:9' ? 16 / 9 : 1
   return (
     <div className="assembly" data-frames={frames}>
-      {review && (
+      {review === 'portable' && (
+        <PortableReview
+          close={closeReview}
+          confirm={(token) => {
+            closeReview()
+            produce('portable', false, token)
+          }}
+        />
+      )}
+      {review === 'exchange' && (
         <ExchangeReview
           close={closeReview}
           seek={seek}

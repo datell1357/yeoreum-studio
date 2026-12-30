@@ -17,6 +17,35 @@ fn track(name: &str, kind: &str, items: Vec<Value>) -> Value {
     json!({"OTIO_SCHEMA":"Track.1","metadata":{},"source_range":null,"name":name,"kind":kind,
         "effects":[],"markers":[],"enabled":true,"children":items})
 }
+// Portable edits expose only the combined picture, sound and cut boundaries.
+pub(super) fn portable(edit: &plan::Edit) -> Res<Vec<u8>> {
+    const MEDIA: &str = "media/final.mp4";
+    let duration = edit.frames();
+    let (width, height) = edit.dimensions(false);
+    let mut offset = 0;
+    let video = edit
+        .clips
+        .iter()
+        .enumerate()
+        .map(|(i, cut)| {
+            let item = clip(
+                &format!("Cut {}", i + 1),
+                MEDIA,
+                offset,
+                cut.len(),
+                duration,
+                json!({}),
+            );
+            offset += cut.len();
+            item
+        })
+        .collect();
+    let sound = clip("Sound", MEDIA, 0, duration, duration, json!({}));
+    serde_json::to_vec(&json!({"OTIO_SCHEMA":"Timeline.1","name":"Delivery",
+        "metadata":{"studio":{"width":width,"height":height}},"global_start_time":time(0),
+        "tracks":{"OTIO_SCHEMA":"Stack.1","metadata":{},"name":"tracks","source_range":null,
+        "effects":[],"markers":[],"enabled":true,"children":[track("Video","Video",video),track("Audio","Audio",vec![sound])]}})).map_err(msg)
+}
 fn escape(raw: &str) -> String {
     raw.replace('&', "&amp;")
         .replace('<', "&lt;")

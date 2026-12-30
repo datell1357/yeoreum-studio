@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   CalendarDays,
+  FileArchive,
   Check,
   ChevronRight,
   Copy,
@@ -30,6 +31,7 @@ import {
   draftOnly,
   languages,
   playable,
+  portableSize,
   readingOf,
   runTimeline,
   trimRange,
@@ -44,6 +46,7 @@ import {
   type point,
 } from './timeline'
 
+import { cueLabel } from './cues'
 import { CueEditor } from './CueEditor'
 import { ReviewNotes } from './ReviewNotes'
 import { Changes } from './Changes.tsx'
@@ -369,7 +372,7 @@ function Deliver({
 }: Pick<Props, 'assembly' | 'catalog' | 'change' | 'produce' | 'seek' | 'onDelivered'> & { frame: number }) {
   const { query, job, delivery, setDelivery, saveNow, dirty } = useSession()
   const { modal, notice } = useStudio()
-  const { final, preview, verify, listen, exchange, evidence } = delivery
+  const { final, preview, verify, listen, exchange, portable, evidence } = delivery
   const { voice } = catalog
   const canSpeak = assembly.clips.some((c) => c.script.trim())
   const restricted = catalog.list.some(
@@ -509,6 +512,25 @@ function Deliver({
               </p>
             )}
             <OutputRow id="exchange" receipt={exchange} />
+          </>
+        )}
+        <p>발행 영상과 컷 정보, 선택한 자막을 한 파일에 담습니다.</p>
+        <button className="btn" disabled={dirty} data-produce="portable" onClick={() => produce('portable')}>
+          <FileArchive size={15} />
+          한 파일로 인계
+        </button>
+        {portable && (
+          <>
+            <p
+              data-portable-id={portable.bundle.final.id}
+              data-bytes={portable.bundle.bytes}
+              data-languages={portable.bundle.languages.join(',')}
+            >
+              발행 #{portable.bundle.final.id} ·{' '}
+              {portable.bundle.languages.map(cueLabel).join(' · ') || '별도 자막 없음'}{' '}
+              · {portableSize(portable.bundle.bytes)}
+            </p>
+            <OutputRow id="portable" receipt={portable} />
           </>
         )}
         <p>기획부터 현재 편집판까지 제작 기록과 파일 목록을 묶습니다. 미확인 자료는 따로 표시합니다.</p>

@@ -9,13 +9,14 @@ import {
 } from 'node:fs'
 
 const [task, name] = process.argv.slice(2)
+const packing = task?.startsWith('pack-')
 const giving = task?.startsWith('give-')
 const notes = task?.startsWith('note-')
 const restoring = task?.startsWith('restore-')
 const records = task?.startsWith('record-')
 const alignment = task?.startsWith('align-')
 const changes = task?.startsWith('change-')
-const group = giving || notes ? task.slice(5) : restoring ? task.slice(8) : records ? task.slice(7) : alignment ? task.slice(6) : changes ? task.slice(7) : task
+const group = packing || giving || notes ? task.slice(5) : restoring ? task.slice(8) : records ? task.slice(7) : alignment ? task.slice(6) : changes ? task.slice(7) : task
 const from = name?.match(/0[1-5]$/)?.[0] ?? '01'
 const fixtures = {
   mix:'s10mix'+from, equal:'s10equal01', none:'s10none01', voice:'s9new01',
@@ -31,7 +32,37 @@ const noteFixtures = { ...recovery, effects:'s11effects01', languages:'s11effect
 const giveFixtures = { ...noteFixtures, mix:'s13mix'+from, base:'s13race01', talk:'s7talk01',
   during:'s10stretch01', sheet:'s13mix01', guard:'s13mix01', unlock:'s13mix01', race:'s13mix01', dirty:'s13mix01', badcurrent:'s13mix01',
   badlink:'s13mix01', replace:'s13mix01', cross:'s13mix01', original:'s13mix01' }
-const cases = giving ? {
+const packFixtures = { mix: 's14check'+from, cross: 's14cross03', legacy: 's7cut04', base: 's13race01',
+  compat: 's13mix01', chat: 's7cut04', oldcut: 's6cut01',
+  extended: 's10stretch01', during: 's10stretch01', cancel: 's10stretch01' }
+const cases = packing ? {
+  compat: ['editgivemake','editgiveback'], chat: ['editgivelegacy'], oldcut: ['editpacklegacy'],
+  mix: ['editpackmake', 'editpackback'],
+  extended: ['editpacklong', 'editpackback'],
+  cross: ['editpackcross'],
+  legacy: ['editpacklegacy'],
+  both: ['editpackboth', 'editpackback'],
+  base: ['editpackmissing'],
+  guard: ['editpackguard'],
+  unlock: ['editpackunlock'],
+  dirty: ['editpackdirty'],
+  during: ['editpackduring'],
+  race: ['editpackrace'],
+  cancel: ['editpackstop'],
+  replace: ['editpackmake', 'editpackreplace'],
+  badcurrent: ['editpackmake', 'editpackbad'],
+  badlink: ['editpackmake', 'editpackbad'],
+  badsrt: ['editpackmake', 'editpackbad'],
+  corrupt: ['editpackmake', 'editpackcorrupt'],
+  arclink: ['editpackmake', 'editpackcorrupt'],
+  ko: ['editpackko'],
+  en: ['editpacken'],
+  ja: ['editpackja'],
+  koen: ['editpackkoen'],
+  enja: ['editpackenja'],
+  all: ['editpackall'],
+  none: ['editpacknone'],
+} : giving ? {
   mix: ['editgivemake','editgiveback'], extended: ['editgivemake','editgiveback'],
   effects: ['editgivemake'], talk: ['editgivemake'], legacy: ['editgivelegacy'],
   base: ['editgiveoriginal'], original: ['editgiveoriginal'], cross: ['editgiveprepare','editgivemake'],
@@ -122,17 +153,17 @@ const cases = giving ? {
 }
 assert(Object.hasOwn(cases, group) && /^[a-z][a-z0-9]{1,18}$/.test(name) && /^0[1-5]$/.test(from))
 const binaries = { old: '_작업/8단계/qa-070', prior: '_작업/8단계/qa-070-seek' }
-const app = resolve((!giving && !notes && !restoring && !records && !changes && !alignment ? binaries[group] : undefined) ?? 'src-tauri/target/debug/yeoreum-studio')
+const app = resolve((!packing && !giving && !notes && !restoring && !records && !changes && !alignment ? binaries[group] : undefined) ?? 'src-tauri/target/debug/yeoreum-studio')
 assert.equal(realpathSync(app).normalize('NFC'), app.normalize('NFC'))
 const symbols = execFileSync('/usr/bin/nm', [app], { encoding: 'utf8', maxBuffer: 100 * 1024 ** 2 })
 assert.match(symbols, / T _ys_qa_background$/m)
 const qa = realpathSync('_검수')
-const evidence = join(qa, giving ? '14단계' : notes ? '13단계' : restoring ? '12단계' : records ? '11단계' : alignment ? '10단계' : changes ? '9단계' : '8단계')
-const run = (giving ? 'P3-s14' : notes ? 'P3-s13' : restoring ? 'P3-s12' : records ? 'P3-s11' : alignment ? 'P3-s10' : changes ? 'P3-s9' : 'P3-s8') + name
+const evidence = join(qa, packing ? '15단계' : giving ? '14단계' : notes ? '13단계' : restoring ? '12단계' : records ? '11단계' : alignment ? '10단계' : changes ? '9단계' : '8단계')
+const run = (packing ? 'P3-s15' : giving ? 'P3-s14' : notes ? 'P3-s13' : restoring ? 'P3-s12' : records ? 'P3-s11' : alignment ? 'P3-s10' : changes ? 'P3-s9' : 'P3-s8') + name
 const root = join(qa, '앱-' + run)
 const long = alignment ? ['large', 'stretch'].includes(group) : changes ? ['cancel', 'extended'].includes(group) : ['old', 'prior', 'next', 'seek', 'cancel', 'race'].includes(group)
 const source = group === 'oldedit' ? 'pair' : long ? 'long' : 'cut'
-const fixture = giving ? giveFixtures[group] : notes ? noteFixtures[group] : restoring ? recovery[group] : records ? fixtures[group] : alignment && long ? 's9complete01' : 's7' + source + from
+const fixture = packing ? packFixtures[group] ?? 's13mix01' : giving ? giveFixtures[group] : notes ? noteFixtures[group] : restoring ? recovery[group] : records ? fixtures[group] : alignment && long ? 's9complete01' : 's7' + source + from
 const prior = join(qa, '앱-P3-' + fixture)
 const check = (p) => assert.equal(realpathSync(p).normalize('NFC'), p.normalize('NFC'))
 check(prior)
@@ -169,7 +200,7 @@ db.prepare('update profiles set config_json=? where id=?').run(JSON.stringify(p)
 db.prepare('update projects set work_dir=? where id=?').run(local, project.id)
 db.exec('COMMIT')
 
-if (!giving && !notes && !restoring && !records && !alignment && ['damage', 'missing', 'link', 'meta'].includes(group)) {
+if (!packing && !giving && !notes && !restoring && !records && !alignment && ['damage', 'missing', 'link', 'meta'].includes(group)) {
   const { target_id } = one(
     "SELECT target_id FROM audit_events WHERE event_type='timeline_exported' AND " +
     "json_extract(payload_json,'$.rev')=29 AND json_extract(payload_json,'$.kind')='final'"
@@ -224,6 +255,17 @@ async function whileExporting(args, opts) {
   })
 }
 for (const scenario of cases[group]) {
+  if(scenario==='editpackcorrupt') {
+    const { portable } = JSON.parse(readFileSync(join(root,'editpackmake.json')))
+    const file = join(local,portable.file)
+    assert(file.startsWith(local+'/04_편집/'))
+    check(file)
+    if (group === 'arclink') {
+      assert(!existsSync(file+'.saved'))
+      renameSync(file,file+'.saved')
+      symlinkSync(file+'.saved',file)
+    } else appendFileSync(file,' ')
+  }
   if(scenario==='editgivesheet') {
     const {exchange}=JSON.parse(readFileSync(join(root,'editgivemake.json')))
     const sheet=join(local,exchange.file,'..','인계점검.json')
@@ -231,10 +273,10 @@ for (const scenario of cases[group]) {
     check(sheet)
     appendFileSync(sheet,' ')
   }
-  if (scenario==='editgivebad' || scenario==='editalignbad' || scenario==='editrecordbad' || scenario==='editrestorebad' || scenario==='editnotebad') {
+  if (scenario==='editpackbad' || scenario==='editgivebad' || scenario==='editalignbad' || scenario==='editrecordbad' || scenario==='editrestorebad' || scenario==='editnotebad') {
     const inspect = new DatabaseSync(join(root, 'studio.sqlite'), { readOnly:true })
     const {target_id} = inspect.prepare("SELECT target_id FROM audit_events WHERE event_type='timeline_exported' AND " +
-      "json_extract(payload_json,'$.kind')='final' AND json_extract(payload_json,'$.rev')=?").get(giving||group==='changed'||group==='badcurrent'?33:32)
+      "json_extract(payload_json,'$.kind')='final' AND json_extract(payload_json,'$.rev')=?").get(packing||giving||group==='changed'||group==='badcurrent'?33:32)
     inspect.close()
     const movie=join(local,target_id)
     assert(movie.startsWith(local+'/06_최종/'))
@@ -245,6 +287,10 @@ for (const scenario of cases[group]) {
       assert(!existsSync(srt+'.saved'))
       renameSync(srt,srt+'.saved')
       symlinkSync(srt+'.saved',srt)
+    } else if(group==='badsrt') {
+      const file=join(movie,'..','자막.en.srt')
+      check(file)
+      appendFileSync(file,' ')
     } else appendFileSync(movie, ' ')
   }
   const log = join(evidence, run + '-' + scenario + '.log')
@@ -255,12 +301,12 @@ for (const scenario of cases[group]) {
     env: { ...process.env, STUDIO_QA_RUN: run, STUDIO_QA_CASE: scenario },
     stdio: ['ignore', fd, fd],
   }
-  const proc=scenario==='editgiveduring' ? await whileExporting(args,opts) : spawnSync('/usr/bin/time',args,opts)
+  const proc=scenario==='editpackduring' || scenario==='editgiveduring' ? await whileExporting(args,opts) : spawnSync('/usr/bin/time',args,opts)
   closeSync(fd)
   const path = join(root, scenario + '.json')
   const trace = existsSync(path) ? JSON.parse(readFileSync(path)) : {}
   const meta = {
-    run, from: giving || notes || restoring || records ? fixture : alignment && long ? 's9complete01' : source + from, group, scenario, time, elapsed: Date.now() - time, status: proc.status,
+    run, from: packing || giving || notes || restoring || records ? fixture : alignment && long ? 's9complete01' : source + from, group, scenario, time, elapsed: Date.now() - time, status: proc.status, changed: proc.changed,
     ok: proc.changed !== false && trace.ok === true && trace.background === true && proc.status === 0 && trace.errors?.length === 0,
     saveMs: trace.saveMs, undoMs: trace.undoMs, quickMs: trace.quickMs, quickUiMs: trace.quickUiMs, uiMs: trace.uiMs, scanMs: trace.scanMs, frames: trace.frames,
     checks: trace.checks?.length, openMs: trace.openMs, seekMs: trace.seekMs, deliverMs: trace.deliverMs,

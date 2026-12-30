@@ -121,6 +121,29 @@ pub fn folder() -> io::Result<PathBuf> {
                 | "editcancel"
                 | "editrace"
                 | "editempty"
+                | "editpackmake"
+                | "editpackback"
+                | "editpacklong"
+                | "editpackcross"
+                | "editpacklegacy"
+                | "editpackboth"
+                | "editpackmissing"
+                | "editpackguard"
+                | "editpackunlock"
+                | "editpackdirty"
+                | "editpackduring"
+                | "editpackrace"
+                | "editpackstop"
+                | "editpackreplace"
+                | "editpackbad"
+                | "editpackcorrupt"
+                | "editpackko"
+                | "editpacken"
+                | "editpackja"
+                | "editpackkoen"
+                | "editpackenja"
+                | "editpackall"
+                | "editpacknone"
                 | "editgiveduring"
                 | "editgivesheet"
                 | "editgivemake"
@@ -269,7 +292,7 @@ pub fn page(web: &Webview<tauri::Wry>, event: &PageLoadPayload<'_>) {
         handle.exit(2);
     });
     let script = format!(
-        "window.__studioCase={};\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "window.__studioCase={};\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
         json!(case()),
         include_str!("../../tests/generation-qa.js"),
         include_str!("../../tests/production-qa.js"),
@@ -278,6 +301,7 @@ pub fn page(web: &Webview<tauri::Wry>, event: &PageLoadPayload<'_>) {
         include_str!("../../tests/editions-qa.js"),
         include_str!("../../tests/changes-qa.js"),
         include_str!("../../tests/alignment-qa.js"),
+        include_str!("../../tests/portable-qa.js"),
         include_str!("../../tests/handoff-qa.js"),
         include_str!("../../tests/notes-qa.js"),
         include_str!("../../tests/restore-qa.js"),

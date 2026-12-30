@@ -14,6 +14,8 @@ mod note_map;
 mod notes;
 mod plan;
 mod player;
+mod portable;
+mod portable_archive;
 mod relink;
 mod render;
 mod restore;
@@ -67,6 +69,9 @@ pub enum Request {
         end: u32,
     },
     Latest,
+    InspectPortable {
+        rev: i64,
+    },
     InspectExchange {
         rev: i64,
     },
@@ -173,6 +178,7 @@ pub enum Product {
     Preview,
     Final,
     Exchange,
+    Portable,
     Verify,
     Evidence,
 }
@@ -190,6 +196,13 @@ impl Product {
             Self::Preview => ("preview", 3, "가편집", "가편집.mp4", "timeline_exported"),
             Self::Final => ("final", 5, "최종", "최종.mp4", "timeline_exported"),
             Self::Exchange => ("exchange", 3, "외부편집", "편집.otio", "timeline_exported"),
+            Self::Portable => (
+                "portable",
+                3,
+                "이동인계",
+                "발행본.otioz",
+                "timeline_exported",
+            ),
             Self::Verify => (
                 "verify",
                 5,
@@ -296,7 +309,9 @@ pub(super) fn available(db: &Connection, w: &Workspace, project: &str) -> Res<Va
         }
         let root = plan.root;
         let mut invalid = false;
-        for key in ["final", "preview", "verify", "exchange", "evidence"] {
+        for key in [
+            "final", "preview", "verify", "exchange", "portable", "evidence",
+        ] {
             if entries.get(key).is_some_and(|v| intact(&root, v).is_err()) {
                 entries.remove(key);
                 invalid = true;
@@ -314,6 +329,15 @@ pub(super) fn available(db: &Connection, w: &Workspace, project: &str) -> Res<Va
             entries.remove("exchange");
             invalid = true;
         }
+        if entries.get("portable").is_some_and(|v| {
+            let source = &v["bundle"]["final"];
+            entries
+                .get("final")
+                .is_none_or(|f| f["hash"] != source["hash"] || f["rev"] != source["rev"])
+        }) {
+            entries.remove("portable");
+            invalid = true;
+        }
         if invalid {
             entries.remove("evidence");
         }
@@ -324,7 +348,7 @@ fn ready(root: &Path, data: &Value, key: &str, hash: &str) -> Res<PathBuf> {
     let receipt = &data[key];
     if !matches!(
         key,
-        "final" | "preview" | "exchange" | "evidence" | "verify"
+        "final" | "preview" | "exchange" | "portable" | "evidence" | "verify"
     ) || !digest(hash)
         || receipt["hash"] != hash
     {
@@ -333,7 +357,7 @@ fn ready(root: &Path, data: &Value, key: &str, hash: &str) -> Res<PathBuf> {
     let rel = string(&receipt["file"])?;
     if !rel.starts_with(&format!(
         "{}/",
-        if matches!(key, "preview" | "exchange") {
+        if matches!(key, "preview" | "exchange" | "portable") {
             ws::SLOTS[3]
         } else {
             ws::SLOTS[5]
@@ -365,11 +389,14 @@ fn save_receipt(db: &Connection, project: &str, key: &str, receipt: &Value) -> R
         if !data["exchange"]["handoff"]["screen"].is_null() {
             data.as_object_mut().ok_or(CHANGED)?.remove("exchange");
         }
-        for k in ["verify", "listen", "evidence"] {
+        for k in ["verify", "listen", "portable", "evidence"] {
             data.as_object_mut().ok_or(CHANGED)?.remove(k);
         }
     }
-    if matches!(key, "verify" | "listen" | "preview" | "exchange") {
+    if matches!(
+        key,
+        "verify" | "listen" | "preview" | "exchange" | "portable"
+    ) {
         data.as_object_mut().ok_or(CHANGED)?.remove("evidence");
     }
     data[key] = receipt.clone();
@@ -559,6 +586,9 @@ impl Backend {
                     .map_err(|_| "이미 출력 또는 검수 작업을 진행하고 있습니다.")?;
                 self.production_scope(p, project, |db, w| restore::write(db, w, project, request))
             }
+            InspectPortable { rev } => {
+                self.production_scope(p, project, |db, w| portable::inspect(db, w, project, rev))
+            }
             InspectExchange { rev } => {
                 self.production_scope(p, project, |db, w| handoff::inspect(db, w, project, rev))
             }
@@ -696,10 +726,14 @@ impl Backend {
             self.production_scope(p, project, |db, w| {
                 let plan = Plan::load(db, w, project, rev)?;
                 plan.gate(db, w, project, &[])?;
-                let sheet = if action == Product::Exchange {
-                    handoff::confirm(db, project, rev, &plan, hash.as_deref())?
-                } else {
-                    Value::Null
+                let sheet = match action {
+                    Product::Exchange => {
+                        handoff::confirm(db, project, rev, &plan, hash.as_deref())?
+                    }
+                    Product::Portable => {
+                        portable::confirm(db, project, rev, &plan, hash.as_deref())?
+                    }
+                    _ => Value::Null,
                 };
                 let slot = folder(&plan.root, ws::SLOTS[slot_index])?;
                 let original = edition
@@ -766,6 +800,23 @@ impl Backend {
                     )?
                 }
             }
+            Product::Portable => {
+                let movie = ready(
+                    &plan.root,
+                    &prior,
+                    "final",
+                    string(&sheet["final"]["hash"])?,
+                )?;
+                subs = serde_json::from_value(sheet["languages"].clone()).map_err(msg)?;
+                portable::write(
+                    &ctx,
+                    &plan,
+                    &movie,
+                    &out.join(filename),
+                    &sheet,
+                    &prior["final"],
+                )?
+            }
             Product::Verify => {
                 let movie_hash = hash.as_deref().ok_or(OUTDATED)?;
                 let movie = ready(&plan.root, &prior, "final", movie_hash)?;
@@ -800,6 +851,10 @@ impl Backend {
                 handoff::confirm(&tx,project,rev,&current,hash.as_deref())? != sheet {
                 return Err(CHANGED.into())
             }
+            if action == Product::Portable &&
+                portable::confirm(&tx,project,rev,&current,hash.as_deref())? != sheet {
+                return Err(CHANGED.into())
+            }
             let uses_prior = matches!(action, Product::Evidence | Product::Verify);
             if (uses_prior || original.is_some()) && available(&tx, w, project)? != prior {
                 return Err(CHANGED.into())
@@ -832,6 +887,9 @@ impl Backend {
             }
             if action == Product::Exchange {
                 event_info["handoff"] = info["handoff"].clone();
+            }
+            if action == Product::Portable {
+                event_info["bundle"] = info["bundle"].clone();
             }
             let summary = if let Some(source) = &original {
                 if digest != source.hash || report != source.manifest { return Err(TAMPER.into()) }

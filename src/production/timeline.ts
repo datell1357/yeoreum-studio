@@ -94,11 +94,26 @@ export type Comparison = Receipt & {
   characters: number
   recognized: number
 }
+export function portableSize(bytes: number) {
+  if (bytes < 1_000) return bytes.toLocaleString('ko-KR') + ' B'
+  const mb = bytes >= 1_000_000
+  return (bytes / (mb ? 1_000_000 : 1_000)).toLocaleString('ko-KR', { maximumFractionDigits: 2 }) +
+    (mb ? ' MB' : ' KB')
+}
+
 export type Delivery = {
   preview?: Movie
   final?: Movie
   verify?: Comparison
   exchange?: Receipt & { handoff?: { screen: { id: number } | null } }
+  portable?: Receipt & {
+    bundle: {
+      version: 1
+      final: { id: number; rev: number; hash: string }
+      languages: Cue['lang'][]
+      bytes: number
+    }
+  }
   evidence?: Receipt
   listen?: { movie: string; time: number }
 }
@@ -106,6 +121,7 @@ export const actions = {
   preview: '가편집',
   final: '최종 영상',
   exchange: '외부 편집본',
+  portable: '발행본.otioz',
   verify: '대본 대조',
   evidence: '소명자료',
 }

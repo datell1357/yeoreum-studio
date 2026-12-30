@@ -150,11 +150,8 @@ fn digest(v: &str) -> bool {
         && v.bytes()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
-fn file_hash(path: &Path) -> Res<String> {
-    use std::os::unix::fs::MetadataExt;
-
-    let mut f = knowledge::file(path)?;
-    let before = f.metadata().map_err(msg)?;
+// Archive members use the same streaming implementation over a bounded reader.
+fn stream_hash(f: &mut impl Read, check: &impl Fn() -> Res<()>) -> Res<String> {
     let mut buf = vec![0; 128 * 1024];
     // Use the system's streaming SHA-256 in every macOS build. Only each
     // individual read is bounded by CC_LONG, not the size of the movie.
@@ -184,6 +181,7 @@ fn file_hash(path: &Path) -> Res<String> {
         unsafe {
             CC_SHA256_Init(&mut ctx);
             loop {
+                check()?;
                 let n = f.read(&mut buf).map_err(msg)?;
                 if n == 0 {
                     break;
@@ -199,6 +197,7 @@ fn file_hash(path: &Path) -> Res<String> {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
         loop {
+            check()?;
             let n = f.read(&mut buf).map_err(msg)?;
             if n == 0 {
                 break;
@@ -207,6 +206,14 @@ fn file_hash(path: &Path) -> Res<String> {
         }
         ws::hex(&hash.finalize())
     };
+    Ok(hash)
+}
+fn file_hash(path: &Path) -> Res<String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut f = knowledge::file(path)?;
+    let before = f.metadata().map_err(msg)?;
+    let hash = stream_hash(&mut f, &|| Ok(()))?;
     let after = f.metadata().map_err(msg)?;
     if before.len() != after.len()
         || before.modified().map_err(msg)? != after.modified().map_err(msg)?

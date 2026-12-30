@@ -1,0 +1,247 @@
+.modal.portable-review {
+  width: min(992px, calc(100vw - 64px));
+  font-size: 13px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.portable-review .dialog-head,
+.portable-review .dialog-footer {
+  gap: 16px;
+}
+
+.portable-review .dialog-footer .btn {
+  flex: none;
+}
+
+.portable-review .dialog-footer p {
+  font-size: 12px;
+}
+
+.portable-review .btn.primary:hover:not(:disabled) {
+  background: #ffd264;
+}
+
+.pack-body,
+.pack-state {
+  min-height: 0;
+  background: var(--bg);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.pack-state {
+  height: min(312px, 44dvh);
+}
+
+.pack-state h3,
+.pack-state .btn {
+  flex: none;
+}
+
+.pack-state p.error {
+  max-width: 48em;
+  overflow: auto;
+  color: #ff9898;
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pack-details {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr 1.5fr 0.7fr;
+  gap: 16px;
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.pack-details dt,
+.pack-file span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pack-details dd {
+  margin-top: 8px;
+  font-weight: 650;
+  font-size: 16px;
+  line-height: 24px;
+}
+
+.pack-details dd span {
+  margin-left: 4px;
+  color: var(--soft);
+  font-weight: 400;
+  font-size: 13px;
+}
+
+.pack-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+}
+
+.pack-columns h3 {
+  font-size: 14px;
+  line-height: 24px;
+}
+
+.pack-columns p {
+  color: var(--soft);
+}
+
+.pack-choices,
+.pack-contents {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  padding: 24px;
+}
+
+.pack-choices section,
+.pack-excluded {
+  display: grid;
+  gap: 8px;
+}
+
+.pack-choices section + section {
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.pack-languages {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pack-languages label {
+  justify-content: center;
+  height: 40px;
+  cursor: pointer;
+  background: var(--panel);
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  transition: background 0.14s, border-color 0.14s;
+}
+
+.pack-languages label:hover {
+  border-color: var(--dim);
+  background: var(--raised);
+}
+
+.pack-languages label:has(:checked) {
+  border-color: var(--action);
+  background: #302919;
+  color: var(--action);
+}
+
+.pack-choices .pack-warning {
+  display: flex;
+  gap: 8px;
+  color: #ffc085;
+}
+
+.pack-warning svg {
+  margin-top: 2px;
+}
+
+.pack-choices {
+  border-right: 1px solid var(--line);
+  justify-content: space-between;
+}
+
+.pack-contents {
+  min-height: 464px;
+  background: var(--well);
+}
+
+.pack-file {
+  gap: 16px;
+}
+
+.pack-file h3,
+.pack-file strong {
+  font-size: 16px;
+  line-height: 24px;
+}
+
+.pack-file [data-pack='size'] {
+  display: grid;
+  text-align: right;
+}
+
+.pack-files {
+  display: grid;
+  flex: 1 0 auto;
+  grid-auto-rows: minmax(32px, 1fr);
+  padding-block: 8px;
+  border-block: 1px solid var(--line);
+}
+
+.pack-files li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: 8px;
+}
+
+.pack-files code {
+  color: var(--soft);
+  font: 12px/20px var(--mono);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pack-contents .pack-open {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+@media (max-height: 840px) {
+  .portable-review .dialog-head {
+    height: 56px;
+  }
+
+  .pack-choices,
+  .pack-contents {
+    padding-block: 16px;
+  }
+
+  .pack-contents {
+    min-height: 448px;
+  }
+}
+
+@media (max-width: 880px) {
+  .modal.portable-review {
+    width: calc(100vw - 32px);
+  }
+
+  .pack-details {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .pack-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pack-choices {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .pack-contents {
+    min-height: 0;
+  }
+
+  .portable-review .dialog-footer {
+    flex-wrap: wrap;
+  }
+
+  .portable-review .dialog-footer .grow {
+    flex-basis: 100%;
+  }
+}

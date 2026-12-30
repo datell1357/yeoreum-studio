@@ -8,7 +8,7 @@ pub(super) fn inspect(db: &Connection, w: &Workspace, project: &str, rev: i64) -
     inspect_plan(db, project, rev, &plan)
 }
 
-fn inspect_plan(db: &Connection, project: &str, rev: i64, plan: &Plan) -> Res<Value> {
+pub(super) fn inspect_plan(db: &Connection, project: &str, rev: i64, plan: &Plan) -> Res<Value> {
     let receipt = &latest(db, project)?["final"];
     let mut screen = None;
     if !receipt.is_null() {
