@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FileDiff,
+  History,
   RefreshCw,
   ScanLine,
   SkipBack,
@@ -15,8 +16,8 @@ import {
 import { errorText } from '../model'
 import { Busy, IconButton } from '../ui'
 import {
-  checkedAlignment, checkedMasks, checkedPair, comparisonRequest, editRange, filtersFor, framesAt, groupChanges,
-  locateChange, positionOf, type Filter, type Pair, type Report,
+  checkedPair, checkedReport, comparisonRequest, editRange, editReason, filtersFor, framesAt,
+  groupChanges, locateChange, positionOf, type Filter, type Inspection, type Pair, type Report,
 } from './changes.ts'
 import { Numeric } from './controls'
 import { advance } from './frames'
@@ -29,10 +30,15 @@ type Props = { frame: number; seek: (frame: number) => void }
 type Row = Pick<Receipt, 'rev' | 'time' | 'hash' | 'frames' | 'file'> & { id: number }
 type Candidates = { current: Row; choices: Row[] }
 type List = { query: Query; rev: number; data?: Candidates; error?: string }
-type Scan = {
+type Scan = ReturnType<typeof checkedReport> & {
   request: ReturnType<typeof comparisonRequest>
-  masks: number[]
-  alignment?: ReturnType<typeof checkedAlignment>
+}
+type Scope = { start: string; end: string; outside: boolean }
+const viewLabels = { output: '출력 차이', edits: '편집 기록', only: '출력만' }
+const emptyLabels = {
+  output: '영상·소리·자막 모두 일치',
+  edits: '편집 기록에 변경 없음',
+  only: '출력에서만 달라진 위치 없음',
 }
 const published = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'medium' })
 const number = (n: number) => n.toLocaleString('ko-KR')
@@ -91,16 +97,23 @@ function usePair(scan: Scan, index: number, fail: (error: string) => void) {
   return { frames, pair: shown?.pair, ready: shown?.loaded === expected, loaded }
 }
 
-function Results({ scan, frame, seek, fail }: Props & { scan: Scan; fail: (error: string) => void }) {
-  const { masks, alignment } = scan
+function Results({ scan, frame, seek, fail, scope, setScope }: Props & {
+  scan: Scan
+  fail: (error: string) => void
+  scope: Scope
+  setScope: (scope: Scope) => void
+}) {
+  const { views, alignment } = scan
+  const [viewIndex, setViewIndex] = useState(0)
+  const view = views[viewIndex]
+  const quick = views[0].key === 'edits'
+  const masks = view.values
   const filters = filtersFor(!!alignment)
   const last = masks.length - 1
   const [filter, setFilter] = useState<Filter>('all')
-  const [outside, setOutside] = useState(false)
-  const [first, setFirst] = useState('0')
-  const [end, setEnd] = useState(String(last))
+  const { start, end, outside } = scope
   const [position, move] = useState<number>()
-  const range = useMemo(() => editRange(first, end, masks.length), [first, end, masks])
+  const range = useMemo(() => editRange(start, end, scan.frames), [start, end, scan.frames])
   const exclude = outside ? range : undefined
   const result = useMemo(
     () => exclude === null ? null : groupChanges(masks, filter, exclude),
@@ -114,10 +127,17 @@ function Results({ scan, frame, seek, fail }: Props & { scan: Scan; fail: (error
   const { frames, pair, ready, loaded } = usePair(scan, index, fail)
   const only = frames.current === null ? 'removed' : frames.prior === null ? 'added' : undefined
   const items = filters.slice(1).filter(({ bit }) => masks[index] & bit).map(({ label }) => label)
+  const reason = scan.edits && scan.reasons ? editReason(scan.edits[index], scan.reasons[index]) : ''
   const lang = filter === 'ko' || filter === 'en' || filter === 'ja' ? filter : null
   const slider = useRef<HTMLInputElement>(null)
 
   useLayoutEffect(() => slider.current?.focus({ preventScroll: true }), [])
+
+  function selectView(next: number) {
+    if (viewIndex === next) return
+    setViewIndex(next)
+    move(undefined)
+  }
 
   function selectFilter(key: Filter) {
     setFilter(key)
@@ -132,7 +152,12 @@ function Results({ scan, frame, seek, fail }: Props & { scan: Scan; fail: (error
       move(e.key === 'Home' ? 0 : last)
     } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault()
-      move(advance(index, masks.length, e.key === 'ArrowLeft' ? -1 : 1, e.shiftKey))
+      const step = e.key === 'ArrowLeft' ? -1 : 1
+      if (e.target instanceof Element && e.target.closest('.changes-views')) {
+        const nextView = (viewIndex + step + views.length) % views.length
+        selectView(nextView)
+        e.currentTarget.querySelector<HTMLButtonElement>('[data-changes="view-' + views[nextView].key + '"]')?.focus()
+      } else move(advance(index, masks.length, step, e.shiftKey))
     } else if (e.key === 'PageUp' || e.key === 'PageDown') {
       e.preventDefault()
       const at = e.key === 'PageUp' ? prev : next
@@ -150,6 +175,39 @@ function Results({ scan, frame, seek, fail }: Props & { scan: Scan; fail: (error
 
   return (
     <section className="changes-results" aria-label="출력본 대조 결과" onKeyDown={keys}>
+      <div className="row changes-summary">
+        {views.length > 1 && (
+          <div className="row changes-views" role="group" aria-label="결과 보기, 좌우 방향키로 전환">
+            {views.map((item, i) => (
+              <button
+                key={item.key}
+                className="btn"
+                data-changes={'view-' + item.key}
+                aria-pressed={i === viewIndex}
+                tabIndex={i === viewIndex ? 0 : -1}
+                onClick={() => selectView(i)}
+              >
+                {viewLabels[item.key]}
+              </button>
+            ))}
+          </div>
+        )}
+        {quick ? (
+          <>
+            <strong>편집 기록 비교 완료</strong>
+            <span className="warning">영상 화소·소리 전수 검사 전</span>
+          </>
+        ) : (
+          <>
+            <strong>출력 전수 검사 완료</strong>
+            <span className="muted">
+              {view.key === 'only' ? '편집 기록이 같고 출력이 다른 위치만 표시합니다.'
+                : view.key === 'edits' ? '발행 당시의 편집 설정과 자막을 비교합니다.'
+                  : '영상 화소·소리·세 언어 자막을 비교했습니다.'}
+            </span>
+          </>
+        )}
+      </div>
       <div
         className="changes-pair"
         aria-busy={!ready}
@@ -226,10 +284,23 @@ function Results({ scan, frame, seek, fail }: Props & { scan: Scan; fail: (error
           step={1}
           value={index}
           aria-label={alignment ? '대조 위치 탐색' : '비교 시점'}
+          aria-describedby="changes-detail"
           aria-valuetext={alignment ? '대조 위치 ' + index + '번' : index + '번 · ' + stamp(index)}
           onChange={(e) => move(e.currentTarget.valueAsNumber)}
         />
         <Numeric label={alignment ? '대조 위치' : '프레임'} min={0} max={last} value={index} change={move} />
+      </div>
+      <div className="row changes-detail" id="changes-detail">
+        {view.key !== 'edits' && (
+          <span data-only={only}>
+            {viewLabels[view.key]} · {items.join(', ') || (view.key === 'only' ? '해당 없음' : '없음')}
+          </span>
+        )}
+        {reason ? (
+          <span data-changes="reason">편집 기록 · {reason}</span>
+        ) : view.key === 'edits' && (
+          <span data-only={only}>편집 기록 · {items.join(', ') || '변경 없음'}</span>
+        )}
       </div>
       <div className="row changes-scope">
         <strong>수정 범위{alignment && ' (대조 위치)'}</strong>
@@ -242,13 +313,12 @@ function Results({ scan, frame, seek, fail }: Props & { scan: Scan; fail: (error
               min={0}
               max={last}
               step={1}
-              value={key === 'start' ? first : end}
+              value={scope[key]}
               aria-invalid={!range}
               aria-describedby="changes-bounds"
               onFocus={(e) => e.currentTarget.select()}
               onChange={(e) => {
-                const set = key === 'start' ? setFirst : setEnd
-                set(e.currentTarget.value)
+                setScope({ ...scope, [key]: e.currentTarget.value })
                 if (outside) move(undefined)
               }}
             />
@@ -260,26 +330,22 @@ function Results({ scan, frame, seek, fail }: Props & { scan: Scan; fail: (error
           aria-pressed={outside}
           disabled={!range && !outside}
           onClick={() => {
-            setOutside(!outside)
+            setScope({ ...scope, outside: !outside })
             move(undefined)
           }}
         >
           범위 밖만 보기
         </button>
         {range ? (
-          <>
-            <span className="muted" id="changes-bounds">
-              양 끝 포함 · {number(range.end - range.start + 1)}{alignment ? '개' : '프레임'}
-            </span>
-            <span className="changes-at" data-only={only}>
-              {alignment ? '이 위치' : '이 프레임'} · {items.join(', ') || '차이 없음'}
-            </span>
-          </>
+          <span className="muted" id="changes-bounds">
+            양 끝 포함 · {number(range.end - range.start + 1)}{alignment ? '개' : '프레임'}
+          </span>
         ) : (
           <span className="error" id="changes-bounds" data-changes="error" role="alert">
             0~{last} 사이에서 시작이 끝보다 크지 않게 정수로 입력하세요.
           </span>
         )}
+        <span className="muted changes-shortcuts">←→ 위치 · ↑↓ 항목 · PgUp/PgDn 구간 · Home/End 처음과 끝</span>
       </div>
       <div className={alignment ? 'changes-filters aligned' : 'changes-filters'} role="group" aria-label="변경 항목">
         {filters.map(({ key, label }) => (
@@ -297,12 +363,12 @@ function Results({ scan, frame, seek, fail }: Props & { scan: Scan; fail: (error
       </div>
       <div className="row changes-navigation">
         {result ? (
-          <div className="row grow" role="status" data-changes="result" data-count={result.count} data-ranges={ranges.length}>
-            <strong>{outside ? '범위 밖' : '변경'} {number(result.count)}{alignment ? '곳' : '프레임'} · {number(ranges.length)}구간</strong>
+          <div className="row grow" role="status" data-changes="result" data-view={view.key} data-count={result.count} data-ranges={ranges.length}>
+            <strong>{outside && '범위 밖 '}{viewLabels[view.key]} {number(result.count)}{alignment ? '곳' : '프레임'} · {number(ranges.length)}구간</strong>
             <span className="muted">
               {hit
                 ? number(current + 1) + '번째 구간 · ' + (hit.start === hit.end ? hit.start : hit.start + '~' + hit.end) + '번'
-                : result.count ? '현재 위치는 구간 밖' : outside || filter !== 'all' ? '이 조건에서 차이 없음' : '영상·소리·자막 모두 일치'}
+                : result.count ? '현재 위치는 구간 밖' : outside || filter !== 'all' ? '이 조건에서 차이 없음' : emptyLabels[view.key]}
             </span>
           </div>
         ) : <span className="grow muted">수정 범위를 확인하세요.</span>}
@@ -313,7 +379,7 @@ function Results({ scan, frame, seek, fail }: Props & { scan: Scan; fail: (error
           다음 구간<ChevronRight size={16} />
         </button>
         <button
-          className="btn primary large"
+          className={quick ? 'btn large' : 'btn primary large'}
           data-changes="jump"
           disabled={!ready || !range || frames.current === null}
           title={frames.current === null ? '기준판에만 있는 위치입니다.' : '현재판 ' + frames.current + '번 프레임'}
@@ -331,13 +397,22 @@ function Compare({ current, choices, frame, seek }: Candidates & Props) {
   const [prior, choose] = useState(choices[0])
   const [bySource, setBySource] = useState(false)
   const differentLength = current.frames !== prior.frames
-  const request = comparisonRequest(rev, current, prior, bySource)
-  const aligned = !!request.aligned
+  const aligned = differentLength || bySource
   const [scan, setScan] = useState<Scan>()
+  const [scope, setScope] = useState<Scope>()
   const [error, fail] = useState('')
-  const [running, setRunning] = useState<'scan' | 'stop'>()
+  const [running, setRunning] = useState<Inspection | 'stop'>()
   const active = useRef<{ cancellation?: Promise<string> } | null>(null)
   const control = useRef<HTMLButtonElement>(null)
+  const quickControl = useRef<HTMLButtonElement>(null)
+  const lastInspection = useRef<Inspection>('compare_edits')
+
+  function reset(source: boolean) {
+    setScan(undefined)
+    setScope(undefined)
+    fail('')
+    setBySource(source)
+  }
 
   function stop() {
     const task = active.current
@@ -350,28 +425,36 @@ function Compare({ current, choices, frame, seek }: Candidates & Props) {
   }
   useLayoutEffect(() => () => stop(), [query])
   useLayoutEffect(() => {
-    if (running === 'scan' || (error && !busy)) control.current?.focus({ preventScroll: true })
+    if (running && running !== 'stop') control.current?.focus({ preventScroll: true })
+    if (error && !busy) {
+      const retry = lastInspection.current === 'compare_edits' ? quickControl : control
+      retry.current?.focus({ preventScroll: true })
+    }
   }, [running, error, busy])
 
-  function inspect() {
+  function inspect(kind: Inspection) {
     if (busy || active.current) return
-    void job('변경 구간 검사 중', async () => {
+    const quick = kind === 'compare_edits'
+    const request = comparisonRequest(rev, current, prior, bySource, kind)
+    void job(quick ? '편집 기록 비교 중' : '출력 전수 검사 중', async () => {
       const task: { cancellation?: Promise<string> } = {}
       active.current = task
+      lastInspection.current = kind
+      if (quick) {
+        if (!aligned) setScope(undefined)
+        setBySource(true)
+      }
       setScan(undefined)
       fail('')
-      setRunning('scan')
+      setRunning(kind)
       try {
-        const report = await runTimeline<Report>(query, 'compare_outputs', request)
+        const report = await runTimeline<Report>(query, kind, request)
         if (task.cancellation) return
-        if (aligned) {
-          const alignment = checkedAlignment(report, current.frames, prior.frames)
-          setScan({ request, masks: report.masks, alignment })
-        } else {
-          setScan({ request, masks: checkedMasks(report, current.frames) })
-        }
+        const checked = checkedReport(report, current.frames, prior.frames, !!request.aligned, kind)
+        setScan({ request, ...checked })
       } catch (e) {
-        if (!task.cancellation) fail(errorText(e) || '출력본을 검사할 수 없습니다.')
+        if (!task.cancellation)
+          fail((quick ? '편집 기록 비교 실패' : '출력 전수 검사 실패') + ' · ' + (errorText(e) || '다시 시도하세요.'))
       } finally {
         // 중단 명령까지 끝난 뒤에만 다음 작업을 허용한다.
         if (task.cancellation) fail(await task.cancellation)
@@ -383,6 +466,7 @@ function Compare({ current, choices, frame, seek }: Candidates & Props) {
 
   const result = error || running ? undefined : scan
   const alignment = result?.alignment
+  const quickResult = result?.views[0].key === 'edits'
   return (
     <>
       <div className="dialog-main changes-main">
@@ -409,9 +493,7 @@ function Compare({ current, choices, frame, seek }: Candidates & Props) {
                 const id = Number(e.currentTarget.value)
                 const row = choices.find((item) => item.id === id)
                 if (!row || row === prior || busy || running) return
-                setScan(undefined)
-                fail('')
-                setBySource(false)
+                reset(false)
                 choose(row)
               }}
             >
@@ -430,17 +512,13 @@ function Compare({ current, choices, frame, seek }: Candidates & Props) {
               data-changes="aligned"
               checked={aligned}
               disabled={differentLength || !!busy || !!running}
-              onChange={(e) => {
-                setScan(undefined)
-                fail('')
-                setBySource(e.currentTarget.checked)
-              }}
+              onChange={(e) => reset(e.currentTarget.checked)}
             />
             원본 기준 대조
           </label>
           {result && alignment ? (
             <>
-              <strong>대조 위치 {number(result.masks.length)}개</strong>
+              <strong>대조 위치 {number(result.frames)}개</strong>
               <span>대응 {number(alignment.matched)}쌍</span>
               <span data-only="added">현재만 {number(alignment.added)}개</span>
               <span data-only="removed">기준만 {number(alignment.removed)}개</span>
@@ -452,22 +530,28 @@ function Compare({ current, choices, frame, seek }: Candidates & Props) {
                 : aligned ? '같은 원본 위치끼리 대조합니다.' : '두 출력본의 같은 번호끼리 대조합니다.'}
             </span>
           )}
-          {result && <span className="muted changes-shortcuts">↑↓ 항목 · PgUp/PgDn 구간</span>}
         </div>
         {result ? (
-          <Results scan={result} frame={frame} seek={seek} fail={fail} />
+          <Results
+            key={result.views[0].key}
+            scan={result}
+            frame={frame}
+            seek={seek}
+            fail={fail}
+            scope={scope ?? { start: '0', end: String(result.frames - 1), outside: false }}
+            setScope={setScope}
+          />
         ) : (
           <div className="empty changes-intro">
             {running ? (
-              <Busy>{running === 'stop' ? '검사 중단 요청 중' : '두 출력본의 전체 프레임 검사 중'}</Busy>
+              <Busy>{running === 'stop' ? '검사 중단 요청 중'
+                : running === 'compare_edits' ? '원본 기준으로 편집 기록 비교 중' : '출력 전수 검사 중 · 영상 화소·소리·세 언어 자막'}</Busy>
             ) : error ? (
               <p role="alert" data-changes="error" className="error">{error}</p>
             ) : (
               <>
-                <strong>기준 출력본을 고르고 검사를 시작하세요.</strong>
-                <p>{aligned
-                  ? '대응하는 위치의 영상·소리·세 언어 자막을 비교하고 한쪽에만 있는 부분을 따로 표시합니다.'
-                  : '모든 프레임에서 영상 화소와 소리, 한국어·영어·일본어 자막을 비교합니다.'}</p>
+                <p><strong>편집 기록 비교</strong>원본 기준을 켜고 발행 당시의 편집 설정과 자막만 빠르게 비교합니다.</p>
+                <p><strong>출력 전수 검사</strong>선택한 기준으로 모든 프레임의 화소·소리·세 언어 자막을 확인합니다.</p>
               </>
             )}
           </div>
@@ -476,18 +560,34 @@ function Compare({ current, choices, frame, seek }: Candidates & Props) {
       <footer className="row dialog-footer">
         <div className="grow">
           <strong>MP4 파일 지문 {current.hash === prior.hash ? '일치' : '다름'}</strong>
-          <span className="muted">압축 차이까지 셉니다. 화질이나 청취 결과, 수정 의도는 판정하지 않습니다.</span>
+          <span className="muted">출력 차이에는 압축 차이도 포함됩니다. 화질·청취 결과·수정 의도는 판정하지 않습니다.</span>
         </div>
-        <button
-          ref={control}
-          className={'btn large' + (running || result ? '' : ' primary')}
-          data-changes={running ? 'stop' : 'scan'}
-          disabled={running === 'stop' || (!running && !!busy)}
-          onClick={running ? stop : inspect}
-        >
-          {running ? <Square size={15} /> : <ScanLine size={16} />}
-          {running ? '검사 중단' : scan || error ? '다시 검사' : '검사 시작'}
-        </button>
+        {running ? (
+          <button ref={control} className="btn large" data-changes="stop" disabled={running === 'stop'} onClick={stop}>
+            <Square size={15} />검사 중단
+          </button>
+        ) : (
+          <>
+            <button
+              ref={quickControl}
+              className={result ? 'btn large' : 'btn primary large'}
+              data-changes="quick"
+              disabled={!!busy}
+              onClick={() => inspect('compare_edits')}
+            >
+              <History size={16} />편집 기록 비교
+            </button>
+            <button
+              ref={control}
+              className={quickResult ? 'btn primary large' : 'btn large'}
+              data-changes="scan"
+              disabled={!!busy}
+              onClick={() => inspect('compare_outputs')}
+            >
+              <ScanLine size={16} />출력 전수 검사
+            </button>
+          </>
+        )}
       </footer>
     </>
   )

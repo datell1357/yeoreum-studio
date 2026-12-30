@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  checkedAlignment, checkedMasks, checkedPair, comparisonRequest, editRange, filtersFor,
+  checkedAlignment, checkedMasks, checkedPair, checkedReport, comparisonRequest, editRange, editReason, filtersFor,
   framesAt, groupChanges, locateChange, positionOf,
 } from '../src/production/changes.ts'
 
@@ -115,6 +115,149 @@ test('같은 길이는 기존 요청을 유지하고 길이가 다르거나 원�
   assert.equal(positionOf(undefined, 163), 163)
 })
 
+test('같은 길이여도 첫 기록 비교 요청부터 원본 기준을 켜고 같은 번호 검사에는 출력만 받는다', () => {
+  const current = { id: 3, hash: 'a', frames: 2, file: '현재.mp4' }
+  const prior = { id: 2, hash: 'b', frames: 2, spans: [] }
+  const quick = comparisonRequest(4, current, prior, false, 'compare_edits')
+  assert.deepEqual(quick, { rev: 4, current: { id: 3, hash: 'a' }, prior: { id: 2, hash: 'b' }, aligned: true })
+  assert.deepEqual(comparisonRequest(4, current, prior, quick.aligned, 'compare_outputs'), quick)
+  const fixed = { frames: 2, masks: [0, 31] }
+  assert.deepEqual(checkedReport(fixed, 2, 2, false, 'compare_outputs').views, [{ key: 'output', values: [0, 31] }])
+  assert.throws(() => checkedReport(fixed, 2, 2, false, 'compare_edits'))
+  assert.throws(() => checkedReport(fixed, 2, 1, false, 'compare_outputs'))
+  for (const key of ['edits', 'reasons', 'spans', 'repeated'])
+    assert.throws(() => checkedReport({ ...fixed, [key]: [] }, 2, 2, false, 'compare_outputs'))
+})
+
+test('164→168 합성 기록에서 추가 12, 삭제 8, 한국어 20, 일본어 1을 찾아 전수 검사 후에도 보존한다', () => {
+  const spans = [
+    { current: 0, prior: 0, length: 44 },
+    { current: 44, prior: null, length: 12 },
+    { current: 56, prior: 44, length: 22 },
+    { current: null, prior: 66, length: 8 },
+    { current: 78, prior: 74, length: 90 },
+  ]
+  const edits = Object.freeze(Array(176).fill(0).fill(32, 44, 56).fill(64, 78, 86).fill(4, 96, 116).fill(16, 175))
+  const report = { frames: 176, edits, reasons: Array(176).fill(0), spans, repeated: true }
+  const quick = checkedReport(report, 168, 164, true, 'compare_edits')
+  assert.deepEqual(quick.views, [{ key: 'edits', values: edits }])
+  assert.equal(quick.alignment.matched, 156)
+  assert.equal(quick.alignment.repeated, true)
+  assert.deepEqual(groupChanges(quick.views[0].values, 'all').counts,
+    { all: 41, added: 12, removed: 8, ko: 20, en: 0, ja: 1, video: 0, audio: 0 })
+  assert.deepEqual(framesAt(quick.alignment.spans, 96), { current: 88, prior: 84 })
+  const masks = Object.freeze(edits.map((v, i) => i === 0 || i === 96 ? v | 1 : v))
+  const full = checkedReport({ ...report, masks }, 168, 164, true, 'compare_outputs')
+  assert.deepEqual(full.views.map((view) => view.key), ['output', 'edits', 'only'])
+  assert.deepEqual(full.views[1], quick.views[0])
+  const exclude = editRange('44', '55', full.frames)
+  for (const [i, counts] of [[0, [42, 30]], [1, [41, 29]], [2, [1, 1]]]) {
+    const values = full.views[i].values
+    assert.equal(groupChanges(values, 'all').count, counts[0])
+    assert.equal(groupChanges(values, 'all', exclude).count, counts[1])
+    assert.equal(groupChanges(values, 'added', exclude).count, 0)
+    assert.equal(groupChanges(values, 'removed', exclude).count, i === 2 ? 0 : 8)
+  }
+  assert.deepEqual(groupChanges(full.views[2].values, 'video').ranges, [{ start: 0, end: 0 }])
+})
+
+test('편집 사유 8비트의 모든 조합과 별도 자막을 독립적으로 표시한다', () => {
+  const labels = ['화면 키프레임', '화면 페이드', '겹침 영상', '새긴 자막', '원음 음량', '교체 음성', '추가 음원', '소리 페이드']
+  const reasons = Array.from({ length: 256 }, (_, i) => i)
+  const edits = reasons.map((v) => (v % 16 ? 1 : 0) + (v >= 16 ? 2 : 0))
+  const report = {
+    frames: 256, reasons, edits, repeated: false, spans: [{ current: 0, prior: 0, length: 256 }],
+  }
+  const quick = checkedReport(report, 256, 256, true, 'compare_edits')
+  for (const i of reasons) {
+    assert.equal(editReason(quick.edits[i], quick.reasons[i]), labels.filter((_, b) => i & (1 << b)).join(' · '))
+  }
+  assert.equal(editReason(28, 0), '한국어 자막 · 영어 자막 · 일본어 자막')
+  assert.equal(editReason(7, 40), '새긴 자막 · 교체 음성 · 한국어 자막')
+  assert.equal(editReason(64, 0), '')
+  const full = checkedReport({ ...report, masks: Array(256).fill(0) }, 256, 256, true, 'compare_outputs')
+  assert.deepEqual(full.views.map(({ values }) => groupChanges(values, 'all').count), [0, 255, 0])
+})
+
+test('출력만은 다른 항목의 편집이라도 그 위치 전체를 빼고 필터와 범위 경계에서 다시 구간을 나눈다', () => {
+  const report = {
+    frames: 9, spans: [{ current: 0, prior: 0, length: 9 }], repeated: false,
+    edits: [0, 0, 1, 2, 3, 0, 0, 0, 5], reasons: [0, 0, 2, 16, 255, 0, 0, 0, 8],
+    masks: [3, 1, 2, 1, 0, 3, 0, 1, 7],
+  }
+  const [output, edits, only] = checkedReport(report, 9, 9, true, 'compare_outputs').views
+  assert.deepEqual(only.values, [3, 1, 0, 0, 0, 3, 0, 1, 0])
+  const outside = editRange('1', '4', 9)
+  assert.deepEqual(groupChanges(only.values, 'all', outside).ranges,
+    [{ start: 0, end: 0 }, { start: 5, end: 5 }, { start: 7, end: 7 }])
+  assert.deepEqual([output, edits, only].map(({ values }) => groupChanges(values, 'audio').count), [4, 2, 2])
+  assert.deepEqual([output, edits, only].map(({ values }) => groupChanges(values, 'ko').count), [1, 1, 0])
+  assert.deepEqual(locateChange(groupChanges(only.values, 'audio').ranges, 1), { current: -1, prev: 0, next: 5 })
+})
+
+test('같은 편집을 다시 출력한 경우 기록 비교에 없는 화소 차이만 출력만 보기에 남긴다', () => {
+  const report = {
+    frames: 164, repeated: false, spans: [{ current: 0, prior: 0, length: 164 }],
+    edits: Array(164).fill(0), reasons: Array(164).fill(0),
+  }
+  const quick = checkedReport(report, 164, 164, true, 'compare_edits')
+  assert.deepEqual(quick.views.map(({ key }) => key), ['edits'])
+  for (const n of [0, 90]) {
+    const masks = Array(164).fill(0).fill(1, 0, n)
+    const full = checkedReport({ ...report, masks }, 164, 164, true, 'compare_outputs')
+    assert.deepEqual(full.views.map(({ values }) => groupChanges(values, 'all').count), [n, 0, n])
+    assert.deepEqual(full.views[1], quick.views[0])
+  }
+})
+
+test('빠른 비교와 전수 검사 모두 잘못된 길이·항목·사유·한쪽 부재를 거부한다', () => {
+  const report = {
+    frames: 4, repeated: false, edits: [1, 32, 64, 6], reasons: [8, 0, 0, 16],
+    spans: [
+      { current: 0, prior: 0, length: 1 }, { current: 1, prior: null, length: 1 },
+      { current: null, prior: 1, length: 1 }, { current: 2, prior: 2, length: 1 },
+    ],
+  }
+  const masks = [0, 32, 64, 5]
+  const quick = (patch) => checkedReport({ ...report, ...patch }, 3, 3, true, 'compare_edits')
+  const full = (patch) => checkedReport({ ...report, masks, ...patch }, 3, 3, true, 'compare_outputs')
+  assert.equal(quick().views.length, 1)
+  assert.equal(full().views.length, 3)
+  assert.throws(() => quick({ masks }))
+  assert.throws(() => quick({ masks: null }))
+  for (const bad of [null, undefined, [0, 32, 64], [0, 32, 32, 5], [1, 0, 64, 5], [0, 32, 64, 1], [4, 32, 64, 5]])
+    assert.throws(() => full({ masks: bad }))
+  for (const patch of [
+    { frames: 3 }, { frames: 4.5 }, { repeated: 0 }, { spans: report.spans.slice(1) },
+    { edits: [1, 64, 32, 6] }, { edits: [1, 33, 64, 6] }, { edits: [1, 32, 0, 6] },
+    { reasons: [8, 1, 0, 16] }, { reasons: [8, 0, 64, 16] }, { reasons: [8, 0, 0, 0] },
+    { edits: [1, 32, 64, 4] }, { reasons: [128, 0, 0, 16] }, { reasons: [17, 0, 0, 16] },
+    ...[undefined, null, '1234', [], [1, 32, 64], Array(4), Array(5).fill(0)].flatMap((v) => [{ edits: v }, { reasons: v }]),
+    ...[-1, 0, 1.5, NaN, 256, 257, null, '1'].flatMap((v) => [{ edits: [v, 32, 64, 6] }, { reasons: [v, 0, 0, 16] }]),
+  ]) {
+    assert.throws(() => quick(patch))
+    assert.throws(() => full(patch))
+  }
+})
+
+test('30분 합성 대조에서 12개 삽입과 출력만 30,975개를 구분한다', () => {
+  const frames = 43212
+  const report = {
+    frames, repeated: true, reasons: Array(frames).fill(0),
+    spans: [
+      { current: 0, prior: 0, length: 21600 }, { current: 21600, prior: null, length: 12 },
+      { current: 21612, prior: 21600, length: 21600 },
+    ],
+    edits: Array(frames).fill(0).fill(32, 21600, 21612),
+    masks: Array(frames).fill(0).fill(3, 0, 30987).fill(32, 21600, 21612),
+  }
+  const { views } = checkedReport(report, frames, 43200, true, 'compare_outputs')
+  const [output, edits, only] = views.map(({ values }) => groupChanges(values, 'all'))
+  assert.deepEqual([output.count, edits.count, only.count], [30987, 12, 30975])
+  assert.deepEqual(edits.ranges, [{ start: 21600, end: 21611 }])
+  assert.deepEqual(only.ranges, [{ start: 0, end: 21599 }, { start: 21612, end: 30986 }])
+})
+
 test('164→168프레임의 대조 위치 176개와 편집 복귀 번호를 양방향으로 확인한다', () => {
   const spans = [
     { current: 0, prior: 0, length: 36 },
@@ -159,6 +302,9 @@ test('공통 원본이 없는 짧은 현재판과 같은 길이의 반복 원본
   const spans = [{ current: null, prior: 0, length: 2 }, { current: 0, prior: null, length: 1 }]
   const report = { frames: 3, masks: [64, 64, 32], spans, repeated: false }
   assert.equal(checkedAlignment(report, 1, 2).matched, 0)
+  const full = checkedReport({ ...report, edits: [64, 64, 32], reasons: [0, 0, 0] }, 1, 2, true, 'compare_outputs')
+  assert.deepEqual(full.views.map(({ values }) => groupChanges(values, 'all').count), [3, 3, 0])
+  assert.deepEqual(full.views.map(({ values }) => groupChanges(values, 'all').ranges.length), [2, 2, 0])
   assert.equal(positionOf(spans, 0), 2)
   assert.deepEqual(framesAt(spans, 0), { current: null, prior: 0 })
   assert.deepEqual(framesAt(spans, 2), { current: 0, prior: null })

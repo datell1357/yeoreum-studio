@@ -20,6 +20,12 @@ pub struct RequestPair {
     pub(super) aligned: bool,
 }
 
+pub(super) enum Read {
+    Frame(u32),
+    Outputs,
+    Edits,
+}
+
 fn is_current(row: &Edition, receipt: &Value) -> bool {
     receipt["file"] == row.file
         && receipt["rev"] == row.rev
@@ -216,6 +222,7 @@ impl Pair {
     fn scan(
         &self,
         aligned: bool,
+        edits_only: bool,
         ctx: &render::Job<'_>,
         check_edit: &dyn Fn() -> Res<()>,
     ) -> Res<Value> {
@@ -225,29 +232,59 @@ impl Pair {
         let (a, a_srt) = self.current.checked_path(&self.now)?;
         let (b, b_srt) = self.prior.checked_path(self.earlier())?;
         ctx.check()?;
-        scan::compare(
-            ctx,
-            &a,
-            &b,
-            &mut masks,
-            self.now.edit.dimensions(false),
-            check_edit,
-        )?;
-        render::compare_captions(
+        if !edits_only {
+            scan::compare(
+                ctx,
+                &a,
+                &b,
+                &mut masks,
+                self.now.edit.dimensions(false),
+                check_edit,
+            )?;
+        }
+        check_edit()?;
+        let mut reasons = render::compare_captions(
             (&self.now.edit, &a, &a_srt),
             (&self.earlier().edit, &b, &b_srt),
             &mut masks,
         )?;
         ctx.check()?;
-        self.current.checked_path(&self.now)?;
-        self.prior.checked_path(self.earlier())?;
-        let mut report = json!({"frames":masks.len(),"masks":masks});
+        let mut report = json!({"frames":masks.len()});
         if aligned {
+            edit_diff::mark(&self.now.edit, &self.earlier().edit, &masks, &mut reasons)?;
+            let edits = edit_masks(&masks, &reasons)?;
+            report["edits"] = json!(edits);
+            report["reasons"] = json!(reasons);
             report["spans"] = json!(mapping.spans);
             report["repeated"] = json!(mapping.repeated);
         }
+        if !edits_only {
+            report["masks"] = json!(masks);
+        }
+        ctx.check()?;
+        self.current.checked_path(&self.now)?;
+        self.prior.checked_path(self.earlier())?;
         Ok(report)
     }
+}
+
+// File-level video and audio differences (bits 0..1) are not evidence of an
+// edit. Only the verified subtitle states and one-sided positions are shared.
+fn edit_masks(masks: &[u8], reasons: &[u8]) -> Res<Vec<u8>> {
+    if masks.len() != reasons.len() {
+        return Err(TAMPER.into());
+    }
+    masks
+        .iter()
+        .zip(reasons)
+        .map(|(&mask, &reason)| match mask {
+            scan::CURRENT_ONLY | scan::PRIOR_ONLY if reason == 0 => Ok(mask),
+            0..=31 => {
+                Ok((mask & 28) | u8::from(reason & 15 != 0) | (u8::from(reason & 240 != 0) << 1))
+            }
+            _ => Err(TAMPER.into()),
+        })
+        .collect()
 }
 
 impl RequestPair {
@@ -258,14 +295,18 @@ impl RequestPair {
         owner: &str,
         profile: &str,
         project: &str,
-        index: Option<u32>,
+        read: Read,
     ) -> Res<Value> {
+        let edits_only = matches!(read, Read::Edits);
+        if edits_only && !self.aligned {
+            return Err("편집 기록은 원본 기준으로 비교하세요.".into());
+        }
         let load = || {
             backend.production_scope(Some(profile), project, |db, w| {
                 Pair::load(db, w, project, &self)
             })
         };
-        if let Some(i) = index {
+        if let Read::Frame(i) = read {
             let pair = load()?;
             let (a, b) = Mapping::from_pair(&pair, self.aligned)?.position(i)?;
             let (current, now) = preview(&pair.current, &pair.now, a)?;
@@ -309,7 +350,7 @@ impl RequestPair {
                     }
                 })
             };
-        let report = pair.scan(self.aligned, &ctx, &check_edit)?;
+        let report = pair.scan(self.aligned, edits_only, &ctx, &check_edit)?;
         ctx.check()?;
         if !pair.unchanged(&load()?) {
             return Err(CHANGED.into());
@@ -322,6 +363,29 @@ impl RequestPair {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn edits_and_output_bytes_are_independent() {
+        let masks = [0, 1, 2, 3, 31, 32, 64, 0, 0];
+        assert_eq!(
+            edit_masks(&masks, &[0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap(),
+            [0, 0, 0, 0, 28, 32, 64, 0, 0]
+        );
+        assert_eq!(
+            edit_masks(&masks, &[1, 128, 8, 16, 255, 0, 0, 15, 240]).unwrap(),
+            [1, 2, 1, 2, 31, 32, 64, 1, 2]
+        );
+        for bit in 0..8 {
+            assert_eq!(
+                edit_masks(&[0], &[1 << bit]).unwrap(),
+                [if bit < 4 { 1 } else { 2 }]
+            );
+        }
+        assert!(edit_masks(&[32], &[2]).is_err());
+        assert!(edit_masks(&[64], &[1]).is_err());
+        assert!(edit_masks(&[96], &[0]).is_err());
+        assert!(edit_masks(&[0], &[]).is_err());
+    }
+
     #[test]
     fn one_sided_positions_never_borrow_a_frame_from_the_other_output() {
         let spans = vec![
@@ -379,7 +443,7 @@ mod tests {
     #[test]
     fn only_a_mode_can_be_requested_not_a_client_supplied_mapping() {
         let item = json!({"id":8,"hash":"hash"});
-        for kind in ["compare_outputs", "compare_frame"] {
+        for kind in ["compare_outputs", "compare_frame", "compare_edits"] {
             let mut req = json!({"kind":kind,"rev":3,"current":item,"prior":item,"aligned":true});
             if kind == "compare_frame" {
                 req["index"] = json!(2);
@@ -388,6 +452,10 @@ mod tests {
             for (key, value) in [
                 ("aligned", json!("true")),
                 ("spans", json!([])),
+                ("edits", json!([1])),
+                ("reasons", json!([1])),
+                ("file", json!("other.mp4")),
+                ("approved", json!(true)),
                 ("priorIndex", json!(9)),
             ] {
                 let mut dirty = req.clone();

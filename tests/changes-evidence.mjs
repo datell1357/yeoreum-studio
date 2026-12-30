@@ -1,4 +1,4 @@
-// Phases 9–10, task A. Decode both audited publications independently of the app's comparison.
+// Phases 9–11, task A. Decode both audited publications independently of the app's comparison.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -42,13 +42,16 @@ function read(path) {
   return readFileSync(path)
 }
 
-function traceAt(dir, aligned) {
-  const long = aligned && existsSync(join(dir, 'editalignstretch.json'))
-  const name = long ? 'editalignstretch.json' : aligned ? 'editalign.json' : 'editchanges.json'
+function traceAt(dir, aligned, record) {
+  const long = !record && aligned && existsSync(join(dir, 'editalignstretch.json'))
+  const name = record ? 'editrecord.json' : long ? 'editalignstretch.json' : aligned ? 'editalign.json' : 'editchanges.json'
   const trace = JSON.parse(utf8.decode(read(join(dir, name))))
   assert(trace.ok === true && trace.background !== false && !trace.errors?.length, '앱 검사 실패')
   const { frames, masks, spans, repeated } = trace
-  if (aligned) {
+  if (record) {
+    // Audit the reported lengths and values against the files, including malformed or missing arrays.
+    assert(trace.background === true && Array.isArray(trace.errors), '앱 편집 기록 검사 실패')
+  } else if (aligned) {
     assert(trace.background === true && Array.isArray(trace.errors) &&
       Number.isSafeInteger(frames) && frames > 0 && (long ? frames === longFrames : frames <= 2 * maxFrames) &&
       Array.isArray(spans) && spans.length > 0 && spans.length <= frames && typeof repeated === 'boolean',
@@ -56,7 +59,7 @@ function traceAt(dir, aligned) {
   } else {
     assert(frames === legacyFrames, '앱 164프레임 판독 결과 오류')
   }
-  assert(Array.isArray(masks) && masks.length === frames && masks.every((m) =>
+  if (!record) assert(Array.isArray(masks) && masks.length === frames && masks.every((m) =>
     Number.isInteger(m) && m >= 0 && (m <= 31 || (aligned && (m === 32 || m === 64)))), '앱 위치별 마스크 오류')
   for (const ref of [trace.current, trace.prior]) {
     assert(Number.isSafeInteger(ref?.id) && ref.id > 0 && digest(ref.hash), '발행 기록 번호 또는 지문 오류')
@@ -66,7 +69,7 @@ function traceAt(dir, aligned) {
 }
 
 // A reissue may share both the revision and MP4 hash. Never select by latest revision or edit stamp.
-function publications(dir, trace, aligned) {
+function publications(dir, trace, aligned, record) {
   const file = join(dir, 'studio.sqlite')
   regular(file)
   for (const suffix of ['-wal', '-shm', '-journal']) {
@@ -79,7 +82,7 @@ function publications(dir, trace, aligned) {
   try {
     db.exec('BEGIN')
     const query = db.prepare(
-      'SELECT a.project_id, p.work_dir, a.target_id, a.payload_json FROM audit_events a ' +
+      'SELECT a.project_id, p.work_dir, a.target_id, a.payload_json, a.actor FROM audit_events a ' +
       'JOIN projects p ON p.id=a.project_id WHERE a.id=? AND a.artifact_sha256=? ' +
       "AND a.event_type='timeline_exported' AND a.step_no=6"
     )
@@ -88,8 +91,9 @@ function publications(dir, trace, aligned) {
       assert(row, '발행 기록 번호와 지문에 맞는 감사 기록 없음')
       const data = JSON.parse(row.payload_json)
       const { file, stamp, rev, manifest, timeline, frames } = data
+      const long = record ? frames > maxFrames : trace.frames === longFrames
       assert(Number.isSafeInteger(frames) && frames > 0 &&
-        (trace.frames === longFrames ? frames === 43200 || frames === longFrames : frames <= maxFrames) &&
+        (long ? frames === 43200 || frames === longFrames : frames <= maxFrames) &&
         (aligned || frames === legacyFrames), '시험 발행본 프레임 수 오류')
       assert(data.kind === 'final' && digest(stamp) &&
         Number.isSafeInteger(rev) && rev > 0 && row.target_id === file &&
@@ -98,16 +102,185 @@ function publications(dir, trace, aligned) {
       if (timeline != null) assert(sha(JSON.stringify(timeline)) === stamp, '저장된 편집 지문 불일치')
       const work = row.work_dir
       assert(work === resolve(work) && work.normalize().startsWith(dir.normalize() + '/'), '다른 작업실의 발행 기록')
-      return { id, hash, rev, file, stamp, manifest, frames, timeline, project: row.project_id, work: folder(work) }
+      const event = { id, hash, rev, file, stamp, manifest, frames, timeline, project: row.project_id, work: folder(work) }
+      if (record) {
+        assert(row.actor === 'human', '발행 주체 불일치')
+        event.audit = data
+      }
+      return event
     }
     const current = select(trace.current)
     const prior = select(trace.prior)
     assert(current.project === prior.project && current.file !== prior.file, '같은 회차의 서로 다른 발행본 필요')
     assert(prior.timeline != null || prior.stamp === current.stamp, '다른 편집판의 발행 당시 편집 내용 누락')
+    if (record) {
+      for (const event of [current, prior]) {
+        const { origin } = event.audit
+        if (origin === undefined) continue
+        assert(integer(origin?.id, 1, event.id - 1) && origin.hash === event.hash, '재납품 원본 번호 또는 지문 불일치')
+        const base = origin.id === prior.id ? prior : select(origin)
+        assert(base.project === event.project && base.file !== event.file && base.rev === origin.rev &&
+          base.hash === event.hash && base.stamp === event.stamp && base.frames === event.frames &&
+          same(base.manifest, event.manifest), '재납품 원발행 기록 불일치')
+      }
+      verifyRecords(db, dir, current, prior)
+    }
     return [current, prior]
   } finally {
     db.close()
   }
+}
+
+const integer = (n, min, max) => Number.isSafeInteger(n) && n >= min && n <= max
+
+function verifiedBytes(root, rel, hash) {
+  assert(digest(hash) && rel.split('/').every((part) => part && part !== '.' && part !== '..' &&
+    !/[\\\0]/.test(part)), '원본 상대 경로 또는 지문 오류')
+  const path = join(root, rel)
+  folder(dirname(path))
+  const bytes = read(path)
+  assert(sha(bytes) === hash, '원본 또는 검수 자료 지문 불일치')
+  return bytes
+}
+
+// Camera approvals and generated-take locks have separate evidence. Bind both to the episode.
+function sourceRange(db, { project, work }, id) {
+  const latest = (kind, target = id) => db.prepare(
+    'SELECT id, payload_json, artifact_sha256 FROM audit_events WHERE project_id=? AND target_id=? ' +
+    "AND actor='human' AND event_type=? ORDER BY id DESC LIMIT 1"
+  ).get(project, target, kind)
+  // Keep the original JSON number spelling (in particular the camera's floating-point fps).
+  const camera = db.prepare("SELECT json_extract(v,'$.data') data, json_extract(v,'$.proof') proof " +
+    'FROM docs WHERE project_id=? AND k=?').get(project, 'camera/' + id)
+  if (camera) {
+    const data = JSON.parse(camera.data)
+    assert(data.id === id && data.project === project && sha(camera.data) === camera.proof &&
+      latest('timeline_edited')?.artifact_sha256 === camera.proof &&
+      integer(data.frames, 1, 14400) && integer(data.start, 0, data.frames - 1) &&
+      integer(data.end, data.start + 1, data.frames), '촬영 원본 승인 범위 오류')
+    const key = 'camera-link/' + id
+    const link = db.prepare('SELECT v, rev FROM docs WHERE project_id=? AND k=?').get(project, key)
+    const receipt = latest('timeline_edited', key)
+    let name = data.name
+    if (link || receipt) {
+      const entry = JSON.parse(link?.v)
+      assert(entry.proof === camera.proof && entry.linkRev === link.rev &&
+        sha(link.v) === receipt?.artifact_sha256, '촬영 원본 재연결 기록 불일치')
+      name = entry.name
+    }
+    assert(/^[^/]+\.mp4$/i.test(name), '촬영 원본 이름 오류')
+    verifiedBytes(work, '03_테이크/' + name, data.hash)
+    return { start: data.start, end: data.end, proof: camera.proof, name }
+  }
+  const take = db.prepare(
+    'SELECT t.*, v.target_model, d.v proof FROM takes t JOIN scenes s ON s.id=t.scene_id ' +
+    'JOIN blocks b ON b.id=s.block_id JOIN prompt_versions v ON v.id=t.prompt_version_id AND v.scene_id=s.id ' +
+    "JOIN docs d ON d.project_id=b.project_id AND d.k='proof/'||t.id WHERE b.project_id=? AND t.id=?"
+  ).get(project, id)
+  assert(take?.media_kind === 'video' && take.qa_status === 'passed' && take.is_locked === 1 &&
+    take.locked_at != null && take.locked_sha256 === take.file_sha256 &&
+    /^03_테이크\/[^/]+\.mp4$/i.test(take.file_rel_path.normalize()), '확정 테이크 또는 잠금 불일치')
+  const { file_sha256: hash, prompt_version_id: version } = take
+  verifiedBytes(work, take.file_rel_path, hash)
+  const meta = JSON.parse(take.proof)
+  const scores = JSON.parse(take.qa_scores_json)
+  const review = latest('take_reviewed')
+  const lock = latest('take_locked')
+  assert(review && lock && lock.id > review.id && lock.artifact_sha256 === hash, '테이크 채택·잠금 기록 오류')
+  const verdict = JSON.parse(review.payload_json)
+  const frozen = JSON.parse(lock.payload_json)
+  assert(frozen.unlock === false && frozen.at === take.locked_at && frozen.code === take.take_code &&
+    verdict.status === 'passed' && same(verdict.scores, scores) && scores.proof === meta.proof &&
+    meta.id === id && meta.version === version && meta.hash === hash && meta.fps === fps &&
+    /^05_검수\/[^/]+$/.test(meta.folder.normalize()) && verdict.file.startsWith(meta.folder + '/') &&
+    verdict.file.endsWith('.json'), '테이크 검수 근거 불일치')
+  const body = JSON.parse(utf8.decode(verifiedBytes(work, verdict.file, review.artifact_sha256)))
+  const proof = JSON.parse(utf8.decode(verifiedBytes(work, meta.folder + '/frames.json', meta.proof)))
+  const common = Math.min(meta.left, meta.right)
+  assert(body.take === id && body.digest === hash && body.version === version && same(body.frames, meta) &&
+    body.review.proof === meta.proof && body.review.status === 'passed' && same(body.range, scores.range) &&
+    proof.id === id && proof.source === hash && proof.version === version && proof.fps === fps &&
+    integer(meta.left, 1, 14400) && integer(meta.right, 1, 14400) && common === meta.count &&
+    proof.a.length === meta.left && proof.b.length === meta.right && proof.s.length === meta.right,
+    '검수 파일 또는 공통 구간 불일치')
+  const { range } = scores
+  const end = range?.choice === 'include' ? meta.right : common
+  if (range) {
+    assert(range.version === version && range.hash === hash && range.proof === meta.proof &&
+      range.common === common && range.right === meta.right && range.end === end &&
+      (common === meta.right ? range.choice === 'common' : ['include', 'exclude'].includes(range.choice)),
+      '사용 가능 범위 불일치')
+    if (end > common) {
+      assert(range.last?.frame === end - 1 && range.last.hash === proof.b[end - 1], '끝 프레임 승인 불일치')
+      verifiedBytes(work, meta.folder + '/b' + String(end - 1).padStart(5, '0') + '.png', range.last.hash)
+    }
+  }
+  if (range || frozen.approval) {
+    assert(same(frozen.approval, { review_id: review.id, digest: review.artifact_sha256, version, hash,
+      proof: meta.proof, range: range ?? null, allowed_end: end }), '검수 범위와 잠금 기록 불일치')
+  }
+  const kling = /(?:^|[^a-z0-9])(?:kling|클링)(?:[\s_-]*(?:ai|video|v))*[\s_-]*4[._-]5(?:$|[^0-9])/i
+  return { start: kling.test(take.target_model) ? 12 : 0, end, lock: lock.id, name: take.file_rel_path }
+}
+
+function verifyRecords(db, dir, current, prior) {
+  const doc = db.prepare('SELECT v, rev FROM docs WHERE project_id=? AND k=?')
+  const production = doc.get(current.project, 'production')
+  const saved = JSON.parse(production.v).timeline
+  const delivery = doc.get(current.project, 'delivery')
+  const receipt = JSON.parse(delivery.v).final
+  assert(saved && sha(JSON.stringify(saved)) === current.stamp && receipt &&
+    ['file', 'hash', 'rev', 'stamp', 'frames', 'manifest'].every((k) => same(receipt[k], current[k])) &&
+    same(receipt.origin, current.audit.origin), '현재 편집 또는 최종 영수증 불일치')
+  current.savedRev = production.rev
+  current.deliveryRev = delivery.rev
+  current.receipt = receipt
+  const sources = new Map()
+  current.sources = sources
+  const sounds = new Map()
+  for (const event of [current, prior]) {
+    // An older issue may have no snapshot, including the original of a later redelivery.
+    if (event.timeline == null) {
+      assert(event.stamp === current.stamp, '구형 편집 지문 불일치')
+      event.timeline = saved
+    }
+    const { clips, cues, overlays = [], aspect, size, burn } = event.timeline
+    assert(Array.isArray(clips) && integer(clips.length, 1, 512) && Array.isArray(overlays) && overlays.length <= 32 &&
+      (cues == null || (Array.isArray(cues) && cues.length <= 4096 && cues.every((c) => languages.includes(c.lang)))) &&
+      typeof burn === 'boolean' &&
+      ['9:16', '16:9', '1:1'].includes(aspect) && [480, 720, 1080].includes(size) &&
+      same(event.audit.takes, clips.map((c) => [c.take, c.start, c.end])) &&
+      event.audit.overlayCount === overlays.length && event.audit.independentCues === (cues?.length ?? null),
+      '발행 컷·겹침·자막 기록 불일치')
+    const long = Math.round(size * 8 / 9) * 2
+    event.size = { width: aspect === '16:9' ? long : size, height: aspect === '9:16' ? long : size }
+    for (const { take, start, end } of [...clips, ...overlays]) {
+      if (!sources.has(take)) sources.set(take, sourceRange(db, event, take))
+      const range = sources.get(take)
+      assert(integer(start, range.start, range.end - 1) && integer(end, start + 1, range.end), '사용 가능 범위 이탈')
+    }
+    for (const clip of clips) {
+      for (const { sound } of [clip, ...clip.patches]) {
+        if (!sound) continue
+        const { rel, hash } = sound
+        if (!sounds.has(rel)) {
+          const asset = db.prepare(
+            "SELECT json_extract(p.config_json,'$.assets_root') root, a.sha256 FROM profiles p " +
+            'JOIN projects w ON p.id=w.profile_id JOIN asset_index a ON p.id=a.profile_id ' +
+            "WHERE w.id=? AND a.rel_path=? AND a.kind='audio' AND a.missing=0"
+          ).get(current.project, rel)
+          assert(asset && asset.root === resolve(asset.root) && asset.root.normalize().startsWith(dir.normalize() + '/') &&
+            /\.(wav|mp3|m4a|flac|aac|aiff|ogg)$/i.test(rel) && (asset.sha256 == null || asset.sha256 === hash),
+            '작업실 음원 연결 오류')
+          verifiedBytes(folder(asset.root), rel, hash)
+          sounds.set(rel, hash)
+        }
+        assert(sounds.get(rel) === hash, '연결 음원 지문 불일치')
+      }
+    }
+  }
+  assert(same(current.size, prior.size) && receipt.width === current.size.width && receipt.height === current.size.height &&
+    receipt.fps === fps && receipt.burn === saved.burn && receipt.count === saved.clips.length, '편집판 출력 규격 불일치')
 }
 
 // SRT times are rounded once from absolute frame boundaries. Reject off-grid times and overlaps.
@@ -121,11 +294,27 @@ function boundary(value, frames) {
   return frame
 }
 
-function captions(bytes, frames, path) {
+function plannedCues({ clips, cues }, lang) {
+  if (cues != null) return cues.filter((c) => c.lang === lang).sort((a, b) => a.start - b.start)
+  const list = []
+  let start = 0
+  for (const clip of clips) {
+    const end = start + clip.end - clip.start
+    const text = clip.captions[languages.indexOf(lang)].trim()
+    if (text) list.push({ start, end, text })
+    start = end
+  }
+  return list
+}
+
+function captions(bytes, frames, path, planned) {
   const track = Array(frames).fill('')
+  if (planned) assert(Boolean(bytes) === (planned.length > 0), '발행 편집과 자막 파일 유무 불일치')
   if (!bytes) return track
   const srt = utf8.decode(bytes).replaceAll('\r\n', '\n').replace(/\n+$/, '')
   const blocks = srt.split('\n\n')
+  if (planned) assert(blocks.length === planned.length && bytes.equals(Buffer.from(srt.replaceAll('\n', '\r\n') +
+    '\r\n\r\n')), '발행 자막 구간 수 또는 형식 불일치')
   // Cross-check the strict text reader with the external SubRip demuxer, including cue boundaries.
   let packets
   if (path) {
@@ -145,6 +334,8 @@ function captions(bytes, frames, path) {
     assert(number === String(i + 1) && span?.length === 2 && text.trim() && !/[\r\0]/.test(text), 'SRT 구간 형식 오류')
     const [start, end] = span.map((time) => boundary(time, frames))
     assert(start >= previousEnd && start < end, 'SRT 구간 겹침 또는 역순')
+    if (planned) assert(planned[i].start === start && planned[i].end === end && planned[i].text === text,
+      '편집과 SRT 시각 또는 문구 불일치 ' + i)
     if (packets) {
       const { pts, duration, data_hash } = packets[i]
       assert(pts === Math.round(start * 1000 / fps) && pts + duration === Math.round(end * 1000 / fps) &&
@@ -171,10 +362,13 @@ function inspect(event, probeSrt = false) {
     return bytes
   }
   checked(movie)
+  if (event.receipt) assert(same([...event.receipt.captions].sort(), names.filter((n) => n !== movie).sort()),
+    '현재 영수증과 자막 목록 불일치')
   const tracks = {}
   for (const lang of languages) {
     const name = subtitle(lang)
-    tracks[lang] = captions(names.includes(name) ? checked(name) : null, event.frames, probeSrt && join(dir, name))
+    tracks[lang] = captions(names.includes(name) ? checked(name) : null, event.frames, probeSrt && join(dir, name),
+      event.audit && plannedCues(event.timeline, lang))
   }
   return { path: join(dir, movie), tracks, frames: event.frames }
 }
@@ -260,26 +454,33 @@ function decode({ path, tracks, frames }, { width, height }) {
   return { video, audio, ...tracks }
 }
 
-// Only the primary take and its half-open 24 fps range determine identity in these fixtures.
-function sourceFrames({ timeline, frames }) {
+// Reuse is measured on the original footage, even for a cut with its own speed curve.
+function sourceFrames({ timeline, frames, audit }) {
   assert(Array.isArray(timeline?.clips) && timeline.clips.length > 0, '발행 당시 컷 목록 누락')
   const keys = []
+  const used = new Set()
   for (const { take, start, end, motion = [] } of timeline.clips) {
     assert(typeof take === 'string' && take.trim() && Number.isSafeInteger(start) && start >= 0 &&
       Number.isSafeInteger(end) && end > start && end - start <= frames - keys.length, '발행 컷 원본 또는 구간 오류')
-    assert(Array.isArray(motion) && motion.every((key) => key.speed === 100), '변속 컷은 이 시험의 대상이 아님')
-    for (let f = start; f < end; f++) keys.push(take + ':' + f)
+    if (!audit) assert(Array.isArray(motion) && motion.every((key) => key.speed === 100), '변속 컷은 이 시험의 대상이 아님')
+    const variable = end - start > 2 && motion.some((k) => k.speed !== motion[0].speed)
+    const curve = variable && JSON.stringify([take, start, end, motion.map((k) => [k.at, k.speed])])
+    for (let f = start; f < end; f++) {
+      const source = take + ':' + f
+      used.add(source)
+      keys.push(variable ? curve + ':' + (f - start) : source)
+    }
   }
   assert(keys.length === frames, '발행 컷 합계와 출력 길이 불일치')
-  return keys
+  return { keys, reused: used.size !== frames }
 }
 
 // Independent suffix LCS for short inputs. Match immediately on equality and break skip ties
 // prior-first, so a replacement always lists the removed frames before the added ones.
 function alignment(current, prior) {
-  const a = sourceFrames(current)
-  const b = sourceFrames(prior)
-  const repeated = new Set(a).size !== a.length || new Set(b).size !== b.length
+  const { keys: a, reused: left } = sourceFrames(current)
+  const { keys: b, reused: right } = sourceFrames(prior)
+  const repeated = left || right
   if (a.length > maxFrames || b.length > maxFrames) {
     // One known insertion. Prove that removing the extra range reproduces the whole reference,
     // reaching the upper bound of min(a.length, b.length), without allocating a quadratic table.
@@ -312,6 +513,95 @@ function alignment(current, prior) {
   return { positions, paired: dp[0][0], repeated }
 }
 
+const placement = (k) => integer(k.x, -100, 100) && integer(k.y, -100, 100) &&
+  integer(k.scale, 10, 300) && integer(k.opacity, 0, 100)
+const neutral = [0, 0, 100, 0, 100]
+const axes = ['x', 'y', 'scale', 'rotation', 'opacity']
+
+function transform(keys, at) {
+  if (!keys?.length) return neutral
+  const i = keys.findIndex((k) => k.at >= at)
+  const right = keys.at(i)
+  if (i <= 0 || at === right.at) return axes.map((key) => right[key])
+  const left = keys[i - 1]
+  // Sum integer weights before dividing. Do not round the interpolated settings to display units.
+  return axes.map((key) => (left[key] * (right.at - at) + right[key] * (at - left.at)) / (right.at - left.at))
+}
+
+function fade(at, length, incoming = 0, outgoing = 0) {
+  if (at < incoming) return ['in', incoming, at]
+  if (length - at <= outgoing) return ['out', outgoing, length - at]
+  return null
+}
+
+// Index the two real output clocks separately. A split by itself never becomes a reason.
+function settingsAt({ timeline, frames }, tracks) {
+  const cuts = Array(frames)
+  const layers = Array(frames)
+  let start = 0
+  for (const clip of timeline.clips) {
+    const { motion = [], fadeIn = 0, fadeOut = 0, audioIn = 0, audioOut = 0 } = clip
+    const length = clip.end - clip.start
+    assert(Array.isArray(motion) && motion.length <= 32 && motion.every((k, i) =>
+      integer(k.at, i ? motion[i - 1].at + 1 : 0, length - 1) && placement(k) &&
+      integer(k.rotation, -360, 360) && integer(k.speed, 25, 400)), '화면 키프레임 오류')
+    assert([fadeIn, fadeOut, audioIn, audioOut].every((n) => integer(n, 0, length)) &&
+      fadeIn + fadeOut <= length && audioIn + audioOut <= length, '페이드 구간 오류')
+    assert(integer(clip.volume, 0, 150) && integer(clip.level, 0, 150) && clip.patches.length <= 16 &&
+      clip.patches.every((p, i) => integer(p.start, i ? clip.patches[i - 1].end : clip.start, clip.end - 1) &&
+        integer(p.end, p.start + 1, clip.end) && (p.sound || p.reading.trim())), '음량 또는 교체 구간 오류')
+    cuts.fill({ clip, start, length }, start, start + length)
+    start += length
+  }
+  for (const layer of timeline.overlays ?? []) {
+    const end = layer.at + layer.end - layer.start
+    assert(integer(layer.at, 0, frames - 1) && end <= frames && placement(layer), '겹침 영상 구간 또는 배치 오류')
+    for (let i = layer.at; i < end; i++) {
+      assert(!layers[i], '겹침 영상 중복')
+      layers[i] = [layer.take, layer.start + i - layer.at, layer.x, layer.y, layer.scale, layer.opacity]
+    }
+  }
+  return (frame) => {
+    const { clip, start, length } = cuts[frame]
+    const local = frame - start
+    const source = clip.start + local
+    const patch = clip.patches.find((p) => p.start <= source && source < p.end)
+    // Each slot corresponds to a reason bit, from 1 (motion) through 128 (audio fade).
+    return [
+      transform(clip.motion, local),
+      fade(local, length, clip.fadeIn, clip.fadeOut),
+      layers[frame],
+      languages.map((lang) => timeline.burn ? tracks[lang][frame] : ''),
+      clip.volume,
+      patch && [patch.sound ? 'file' : 'speech', patch.sound?.hash ?? patch.reading.trim(),
+        patch.end - patch.start, source - patch.start],
+      clip.sound ? [clip.sound.hash, clip.level, local] : null,
+      fade(local, length, clip.audioIn, clip.audioOut),
+    ]
+  }
+}
+
+function editComparison(pair, a, b, positions, masks) {
+  const left = settingsAt(pair[0], a)
+  const right = settingsAt(pair[1], b)
+  const reasons = Array(positions.length).fill(0)
+  const edits = positions.map(({ current, prior }, frame) => {
+    if (current === null) return alignedBits.removed
+    if (prior === null) return alignedBits.added
+    const x = left(current)
+    const y = right(prior)
+    let reason = 0
+    for (let k = 0; k < x.length; k++) if (!same(x[k], y[k])) reason |= 1 << k
+    reasons[frame] = reason
+    let edit = (reason & 15 ? bits.video : 0) | (reason & 240 ? bits.audio : 0)
+    for (const lang of languages) if (a[lang][current] !== b[lang][prior]) edit |= bits[lang]
+    return edit
+  })
+  const editChanged = edits.filter(Boolean).length
+  const outputOnly = masks.filter((mask, i) => mask && !edits[i]).length
+  return { edits, reasons, editChanged, outputOnly }
+}
+
 // Expand the app's spans only to audit them. Never use them to index the decoded media.
 function checkPositions(trace, expected, mismatches) {
   assert(trace.frames === expected.positions.length, '앱과 독립 대조 위치 수 불일치')
@@ -333,7 +623,56 @@ function checkPositions(trace, expected, mismatches) {
   }
 }
 
-function compare(a, b, trace, expected) {
+// Compare each report with the independent measurements. Agreement between two wrong reports
+// is not sufficient. Never include untrusted strings or arbitrary trace objects in diagnostics.
+function checkRecord(trace, expected, result, rev) {
+  const { frames, mismatches } = result
+  const check = (field, measured, app, frame) => {
+    if (app !== measured) mismatches.push({ frame, fields: [field], measured,
+      app: Number.isSafeInteger(app) || typeof app === 'boolean' ? app : null })
+  }
+  check('aligned', true, trace.aligned)
+  if ('rev' in trace) check('rev', rev, trace.rev)
+  for (const key of ['currentFrames', 'priorFrames']) if (key in trace) check(key, result[key], trace[key])
+  const spans = []
+  for (const { current, prior } of expected.positions) {
+    const last = spans.at(-1)
+    if (last && (current === null) === (last.current === null) && (prior === null) === (last.prior === null)) {
+      last.length++
+    } else spans.push({ current, prior, length: 1 })
+  }
+  for (const [prefix, report] of [['', trace], ['quick.', trace.quick]]) {
+    check(prefix + 'frames', frames, report?.frames)
+    check(prefix + 'repeated', expected.repeated, report?.repeated)
+    const actual = Array.isArray(report?.spans) ? report.spans : []
+    check(prefix + 'spans.length', spans.length, actual.length)
+    let frame = 0
+    for (const [i, span] of spans.entries()) {
+      for (const key of ['current', 'prior', 'length']) {
+        check(prefix + 'spans.' + key, span[key], actual[i]?.[key], frame)
+      }
+      if (Object.keys(actual[i] ?? {}).some((key) => !Object.hasOwn(span, key))) {
+        mismatches.push({ frame, fields: [prefix + 'spans'] })
+      }
+      frame += span.length
+    }
+    if (prefix && report) {
+      for (const key of Object.keys(report)) {
+        if (!['frames', 'spans', 'repeated', 'edits', 'reasons'].includes(key)) {
+          mismatches.push({ fields: [key === 'masks' ? 'quick.masks' : 'quick'] })
+        }
+      }
+    }
+    for (const key of prefix ? ['edits', 'reasons'] : ['masks', 'edits', 'reasons']) {
+      const values = report?.[key]
+      check(prefix + key + '.length', frames, Array.isArray(values) ? values.length : null)
+      if (!Array.isArray(values)) continue
+      for (let i = 0; i < frames; i++) check(prefix + key, result[key][i], values[i], i)
+    }
+  }
+}
+
+function compare(a, b, trace, expected, pair) {
   const positions = expected?.positions ?? a.video.map((_, i) => ({ current: i, prior: i }))
   const masks = positions.map(({ current: i, prior: j }) => {
     if (i === null) return alignedBits.removed
@@ -347,29 +686,38 @@ function compare(a, b, trace, expected) {
   const counts = {}
   for (const [name, bit] of Object.entries(flags)) counts[name] = masks.filter((m) => m & bit).length
   const mismatches = []
+  const detail = expected
+    ? { paired: expected.paired, repeated: expected.repeated, currentFrames: a.video.length, priorFrames: b.video.length }
+    : { outside: masks.filter((m, i) => m && (i < 60 || i > 79)).length }
+  const result = { frames: masks.length, masks, ...counts, changed: masks.filter(Boolean).length, ...detail, mismatches }
+  if (pair) {
+    Object.assign(result, editComparison(pair, a, b, positions, masks))
+    checkRecord(trace, expected, result, pair[0].savedRev)
+    return result
+  }
   if (expected) checkPositions(trace, expected, mismatches)
   for (const [frame, measured] of masks.entries()) {
     const app = trace.masks[frame]
     const fields = Object.keys(flags).filter((key) => (measured ^ app) & flags[key])
     if (fields.length) mismatches.push({ frame, fields, measured, app })
   }
-  const detail = expected
-    ? { paired: expected.paired, repeated: expected.repeated, currentFrames: a.video.length, priorFrames: b.video.length }
-    : { outside: masks.filter((m, i) => m && (i < 60 || i > 79)).length }
-  return { frames: masks.length, masks, ...counts, changed: masks.filter(Boolean).length, ...detail, mismatches }
+  return result
 }
 
 function verify(run) {
   const dir = folder(join(qa, '앱-' + run))
-  const aligned = run.startsWith('P3-s10')
-  const trace = traceAt(dir, aligned)
-  const pair = publications(dir, trace, aligned)
+  const record = run.startsWith('P3-s11')
+  const aligned = record || (run.startsWith('P3-s10') && (existsSync(join(dir, 'editalign.json')) ||
+    existsSync(join(dir, 'editalignstretch.json')) || !existsSync(join(dir, 'editchanges.json'))))
+  const trace = traceAt(dir, aligned, record)
+  const pair = publications(dir, trace, aligned, record)
   const expected = aligned ? alignment(...pair) : null
   const [current, prior] = pair.map((event) => inspect(event, aligned))
   const size = probe(current)
   assert(same(size, probe(prior)), '두 영상의 화면 크기 불일치')
-  const measured = compare(decode(current, size), decode(prior, size), trace, expected)
-  assert(same(trace, traceAt(dir, aligned)) && same(pair, publications(dir, trace, aligned)),
+  if (record) assert(same(size, pair[0].size), '편집과 MP4 화면 크기 불일치')
+  const measured = compare(decode(current, size), decode(prior, size), trace, expected, record ? pair : null)
+  assert(same(trace, traceAt(dir, aligned, record)) && same(pair, publications(dir, trace, aligned, record)),
     '판독 중 앱 결과 또는 발행 기록 변경')
   for (const event of pair) inspect(event)
   const [now, then] = pair.map(({ id, rev, hash }) => ({ id, rev, hash }))
@@ -382,8 +730,8 @@ function verify(run) {
 
 const runs = process.argv.slice(2)
 const report = { ok: false, total: runs.length, passed: 0, results: [] }
-if (!runs.length || runs.some((run) => !/^P3-s(?:9|10)[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(run)) || new Set(runs).size !== runs.length) {
-  report.error = '중복 없이 P3-s9 또는 P3-s10으로 시작하는 시험 이름을 하나 이상 지정하세요.'
+if (!runs.length || runs.some((run) => !/^P3-s(?:9|10|11)[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(run)) || new Set(runs).size !== runs.length) {
+  report.error = '중복 없이 P3-s9, P3-s10 또는 P3-s11로 시작하는 시험 이름을 하나 이상 지정하세요.'
 } else {
   for (const run of runs) {
     try {

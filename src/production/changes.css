@@ -12,10 +12,17 @@
 .changes-transport {
   gap: 16px;
 }
-.changes .dialog-footer strong {
-  margin-right: 16px;
+.changes .dialog-footer .grow {
+  display: flex;
+  flex-direction: column;
 }
-.changes-main {
+.changes .dialog-footer .muted {
+  font-size: 12px;
+}
+.changes .dialog-footer .btn {
+  flex: none;
+}
+.changes .changes-main {
   background: var(--bg);
   padding-block: 16px;
   gap: 8px;
@@ -34,6 +41,16 @@
 }
 .changes .empty p {
   max-width: 52em;
+}
+.changes-intro p:not(.error) {
+  display: grid;
+  width: min(100%, 576px);
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 16px;
+  text-align: left;
+}
+.changes-intro strong {
+  color: var(--ink);
 }
 .changes .empty .error {
   color: #ff9898;
@@ -91,6 +108,9 @@
   margin-left: auto;
   font-size: 12px;
 }
+.changes-scope:has(.error) .changes-shortcuts {
+  display: none;
+}
 .changes [data-only='added'],
 .changes-filters [data-changes='added'] b {
   color: var(--added);
@@ -105,9 +125,30 @@
   height: 608px;
   min-height: 0;
   display: grid;
-  grid-template-rows: minmax(160px, 1fr) repeat(4, auto);
+  grid-template-rows: auto minmax(144px, 1fr) repeat(5, auto);
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
+}
+.changes-summary,
+.changes-detail {
+  gap: 8px 16px;
+  flex-wrap: wrap;
+}
+.changes-summary {
+  min-height: 32px;
+}
+.changes-views .btn {
+  min-width: 80px;
+}
+.changes-detail {
+  min-height: 24px;
+  color: var(--soft);
+}
+.changes-detail [data-changes='reason'] {
+  color: var(--ink);
+  font-size: 12px;
+  -webkit-user-select: text;
+  user-select: text;
 }
 .changes-pair {
   grid-template-rows: minmax(0, 1fr);
@@ -218,8 +259,7 @@
   flex-wrap: wrap;
   gap: 8px 16px;
 }
-.changes-scope label,
-.changes-at {
+.changes-scope label {
   color: var(--soft);
 }
 .changes-scope input {
@@ -231,9 +271,6 @@
 }
 .changes-scope input[aria-invalid='true'] {
   border-color: var(--red);
-}
-.changes-at {
-  margin-left: auto;
 }
 .changes-filters {
   display: grid;
@@ -282,6 +319,26 @@
 .changes .btn.primary:hover:not(:disabled) {
   background: #ffd264;
 }
+@media (max-height: 840px) {
+  .modal.changes {
+    max-height: calc(100dvh - 32px);
+  }
+  .changes .dialog-shell {
+    max-height: calc(100dvh - 34px);
+  }
+  .changes .dialog-head {
+    height: 56px;
+  }
+  .changes .dialog-footer,
+  .changes .changes-main {
+    padding-block: 8px;
+  }
+  .changes-sources select,
+  .changes-current,
+  .changes-filters button {
+    height: 32px;
+  }
+}
 @media (max-width: 1199px) {
   .changes-filters.aligned {
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -290,9 +347,6 @@
 @media (max-width: 1040px) {
   .changes-filters {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .changes-at {
-    margin-left: 0;
   }
   .changes-shortcuts {
     display: none;
@@ -309,8 +363,12 @@
     margin-left: auto;
   }
   .changes-sources .row,
+  .changes .dialog-footer,
   .changes-navigation {
     flex-wrap: wrap;
+  }
+  .changes .dialog-footer .grow {
+    flex-basis: 100%;
   }
   .changes-filters.aligned {
     grid-template-columns: repeat(2, minmax(0, 1fr));

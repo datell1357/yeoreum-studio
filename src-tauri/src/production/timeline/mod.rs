@@ -3,6 +3,7 @@ use super::*;
 mod alignment;
 mod audio;
 mod changes;
+mod edit_diff;
 mod editions;
 mod evidence;
 mod exchange;
@@ -63,6 +64,7 @@ pub enum Request {
     ChangeCandidates {
         rev: i64,
     },
+    CompareEdits(changes::RequestPair),
     CompareOutputs(changes::RequestPair),
     CompareFrame {
         rev: i64,
@@ -481,7 +483,12 @@ impl Backend {
             ChangeCandidates { rev } => {
                 self.production_scope(p, project, |db, w| changes::candidates(db, w, project, rev))
             }
-            CompareOutputs(pair) => pair.run(self, app, owner, profile, project, None),
+            CompareEdits(pair) => {
+                pair.run(self, app, owner, profile, project, changes::Read::Edits)
+            }
+            CompareOutputs(pair) => {
+                pair.run(self, app, owner, profile, project, changes::Read::Outputs)
+            }
             CompareFrame {
                 rev,
                 current,
@@ -494,7 +501,14 @@ impl Backend {
                 prior,
                 aligned,
             }
-            .run(self, app, owner, profile, project, Some(index)),
+            .run(
+                self,
+                app,
+                owner,
+                profile,
+                project,
+                changes::Read::Frame(index),
+            ),
             Editions { rev } => {
                 self.production_scope(p, project, |db, w| editions::list(db, w, project, rev))
             }

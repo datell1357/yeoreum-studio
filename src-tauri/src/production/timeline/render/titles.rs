@@ -47,20 +47,22 @@ pub(in crate::production::timeline) fn compare_captions(
     current: Captions<'_>,
     prior: Captions<'_>,
     masks: &mut [u8],
-) -> Res<()> {
+) -> Res<Vec<u8>> {
+    let burn = (current.0.burn, prior.0.burn);
     let a = verified_titles(current)?;
     let b = verified_titles(prior)?;
-    apply_marks(&a, &b, masks);
-    Ok(())
+    Ok(apply_marks(&a, &b, masks, burn))
 }
 
-fn apply_marks(a: &[Title<'_>], b: &[Title<'_>], masks: &mut [u8]) {
+// Keep file subtitles independent of the visible text baked into each picture.
+fn apply_marks(a: &[Title<'_>], b: &[Title<'_>], masks: &mut [u8], burn: (bool, bool)) -> Vec<u8> {
     use super::super::scan::{CURRENT_ONLY, PRIOR_ONLY};
     // Advance each subtitle clock only when its movie supplies a frame.
     let (mut left, mut right) = ([""; 3], [""; 3]);
     let (mut a, mut b) = (a.iter().peekable(), b.iter().peekable());
     let (mut i, mut j) = (0, 0);
-    for mask in masks {
+    let mut reasons = vec![0; masks.len()];
+    for (mask, reason) in masks.iter_mut().zip(&mut reasons) {
         if *mask != PRIOR_ONLY {
             if let Some((_, text)) = a.next_if(|s| s.0 == i) {
                 left = *text;
@@ -76,12 +78,17 @@ fn apply_marks(a: &[Title<'_>], b: &[Title<'_>], masks: &mut [u8]) {
         if matches!(*mask, CURRENT_ONLY | PRIOR_ONLY) {
             continue;
         }
+        let baked = |on, lines| if on { lines } else { [""; 3] };
+        if baked(burn.0, left) != baked(burn.1, right) {
+            *reason = 8;
+        }
         for (language, (x, y)) in left.iter().zip(&right).enumerate() {
             if x != y {
                 *mask |= 4 << language;
             }
         }
     }
+    reasons
 }
 
 #[cfg(test)]
@@ -93,8 +100,19 @@ mod compare_tests {
         let a = [(1, ["가", "", ""]), (3, ["", "", "字"])];
         let b = [(0, ["가", "", ""]), (2, ["", "A", ""])];
         let mut flags = [32, 32, 1, 64, 2];
-        apply_marks(&a, &b, &mut flags);
+        let baked = apply_marks(&a, &b, &mut flags, (true, true));
         assert_eq!(flags, [32, 32, 1, 64, 26]);
+        assert_eq!(baked, [0, 0, 0, 0, 8]);
+    }
+
+    #[test]
+    fn burn_only_changes_with_painted_text_even_when_srt_matches() {
+        let a = [(1, ["", "A", ""]), (3, [""; 3])];
+        let mut flags = [0; 4];
+        for mode in [(true, false), (false, true)] {
+            assert_eq!(apply_marks(&a, &a, &mut flags, mode), [0, 8, 8, 0]);
+            assert_eq!(flags, [0; 4]);
+        }
     }
 
     #[test]
@@ -110,10 +128,10 @@ mod compare_tests {
             (3, ["", "A", "字"]),
         ];
         let mut flags = [1, 2, 3, 0];
-        apply_marks(&a, &b, &mut flags);
+        assert_eq!(apply_marks(&a, &b, &mut flags, (false, false)), [0; 4]);
         assert_eq!(flags, [5, 22, 11, 16]);
         let mut same = [0; 4];
-        apply_marks(&a, &a, &mut same);
+        assert_eq!(apply_marks(&a, &a, &mut same, (true, true)), [0; 4]);
         assert_eq!(same, [0; 4]);
     }
 }

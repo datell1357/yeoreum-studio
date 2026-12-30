@@ -1,13 +1,16 @@
 const added = 32
 const removed = 64
 const oneSided = added | removed
+const captionFilters = [
+  { key: 'ko', label: '한국어 자막', bit: 4 },
+  { key: 'en', label: '영어 자막', bit: 8 },
+  { key: 'ja', label: '일본어 자막', bit: 16 },
+] as const
 const fixedFilters = [
   { key: 'all', label: '전체', bit: 31 | oneSided },
   { key: 'video', label: '영상', bit: 1 },
   { key: 'audio', label: '소리', bit: 2 },
-  { key: 'ko', label: '한국어 자막', bit: 4 },
-  { key: 'en', label: '영어 자막', bit: 8 },
-  { key: 'ja', label: '일본어 자막', bit: 16 },
+  ...captionFilters,
 ] as const
 
 export const filters = [
@@ -18,6 +21,8 @@ export const filters = [
 export const filtersFor = (aligned: boolean) => aligned ? filters : fixedFilters
 
 export type Filter = (typeof filters)[number]['key']
+export type Inspection = 'compare_edits' | 'compare_outputs'
+type View = 'edits' | 'output' | 'only'
 type Position = { current: number | null; prior: number | null }
 type Span = Position & { length: number }
 type Subtitles = Record<'ko' | 'en' | 'ja', string>
@@ -26,42 +31,62 @@ export type Pair = {
   prior: string | null
   captions: { current: Subtitles | null; prior: Subtitles | null }
 }
-export type Report = { frames: number; masks: number[]; spans?: Span[]; repeated?: boolean }
+export type Report = {
+  frames: number
+  masks?: number[]
+  spans?: Span[]
+  repeated?: boolean
+  edits?: number[]
+  reasons?: number[]
+}
+type Comparison = {
+  frames: number
+  alignment?: ReturnType<typeof checkedAlignment>
+  edits?: number[]
+  reasons?: number[]
+  views: { key: View; values: number[] }[]
+}
 type Output = { id: number; hash: string; frames: number }
 // 편집 컷과 달리 대조 화면에서는 끝 프레임도 포함한다.
 type Interval = { start: number; end: number }
 
-export function comparisonRequest(rev: number, current: Output, prior: Output, bySource: boolean) {
+export function comparisonRequest(
+  rev: number, current: Output, prior: Output, bySource: boolean, kind: Inspection = 'compare_outputs'
+) {
   const identify = ({ id, hash }: Output) => ({ id, hash })
-  const aligned = bySource || current.frames !== prior.frames
+  const aligned = kind === 'compare_edits' || bySource || current.frames !== prior.frames
   return { rev, current: identify(current), prior: identify(prior), ...(aligned && { aligned: true }) }
 }
 
-function checkLength(report: Report, frames: number) {
+function checkedValues(values: number[] | undefined, frames: number) {
   if (
     !Number.isSafeInteger(frames) ||
     frames < 1 ||
-    report?.frames !== frames ||
-    !Array.isArray(report.masks) ||
-    report.masks.length !== frames
+    !Array.isArray(values) ||
+    values.length !== frames
   )
     throw Error('전체 프레임을 확인하지 못했습니다. 출력본 목록을 다시 읽으세요.')
+  return values
 }
 
 export function checkedMasks(report: Report, frames: number) {
-  checkLength(report, frames)
-  if (report.spans !== undefined || report.repeated !== undefined)
+  const masks = checkedValues(report?.masks, frames)
+  if (report.frames !== frames) throw Error('출력본의 프레임 수가 다릅니다. 목록을 다시 읽으세요.')
+  if (
+    report.spans !== undefined || report.repeated !== undefined ||
+    report.edits !== undefined || report.reasons !== undefined
+  )
     throw Error('대조 방식이 다릅니다. 다시 검사하세요.')
-  for (const mask of report.masks) {
+  for (const mask of masks) {
     if (!Number.isInteger(mask) || mask < 0 || mask > 31)
       throw Error('판독할 수 없는 항목이 있습니다. 다시 검사하세요.')
   }
-  return report.masks
+  return masks
 }
 
 export function checkedAlignment(report: Report, current: number, prior: number) {
-  checkLength(report, report?.frames)
-  const { frames, masks, spans, repeated } = report
+  const values = checkedValues(report?.masks ?? report?.edits, report?.frames)
+  const { frames, spans, repeated } = report
   const invalid = '두 출력본의 대조 위치를 확인할 수 없습니다. 다시 검사하세요.'
   if (
     !Number.isSafeInteger(current) || current < 1 || !Number.isSafeInteger(prior) || prior < 1 ||
@@ -84,7 +109,7 @@ export function checkedAlignment(report: Report, current: number, prior: number)
     const only = span.current === null ? removed : span.prior === null ? added : 0
     const end = index + span.length
     for (; index < end; index++) {
-      const mask = masks[index]
+      const mask = values[index]
       if (only ? mask !== only : !Number.isInteger(mask) || mask < 0 || mask > 31)
         throw Error(invalid)
     }
@@ -94,6 +119,56 @@ export function checkedAlignment(report: Report, current: number, prior: number)
   }
   if (index !== frames || left !== current || right !== prior) throw Error(invalid)
   return { spans, repeated, matched, added: current - matched, removed: prior - matched }
+}
+
+export function checkedReport(
+  report: Report, current: number, prior: number, aligned: boolean, kind: Inspection
+): Comparison {
+  const quick = kind === 'compare_edits'
+  if (!aligned) {
+    if (quick || current !== prior) throw Error('원본 기준으로 다시 비교하세요.')
+    return { frames: current, views: [{ key: 'output', values: checkedMasks(report, current) }] }
+  }
+  if (quick && report?.masks !== undefined) throw Error('편집 기록 비교 응답을 확인할 수 없습니다.')
+  const alignment = checkedAlignment(report, current, prior)
+  const { frames } = report
+  const output = quick ? undefined : checkedValues(report.masks, frames)
+  const edits = checkedValues(report.edits, frames)
+  const reasons = checkedValues(report.reasons, frames)
+  for (let i = 0; i < frames; i++) {
+    const reason = reasons[i]
+    const mask = output ? output[i] : edits[i]
+    if (!Number.isInteger(reason) || reason < 0 || reason > 255)
+      throw Error('편집 사유를 판독할 수 없습니다. 다시 검사하세요.')
+    // 두 판의 SRT와 한쪽 부재는 공통이다. 화소·소리의 차이는 편집 설정과 별개다.
+    if (mask & oneSided) {
+      if (edits[i] !== mask || reason !== 0) throw Error('한쪽에만 있는 위치의 편집 기록이 잘못됐습니다.')
+    } else {
+      const video = reason & 0x0f ? 1 : 0
+      const audio = reason & 0xf0 ? 2 : 0
+      const captions = mask & (4 | 8 | 16)
+      if (edits[i] !== (captions | video | audio))
+        throw Error('편집 항목과 사유 또는 자막이 일치하지 않습니다. 다시 검사하세요.')
+    }
+  }
+  const views: Comparison['views'] = [{ key: 'edits', values: edits }]
+  if (output) {
+    views.unshift({ key: 'output', values: output })
+    // 다른 항목이라도 같은 위치에 편집 변경이 있으면 출력만 보기에서 제외한다.
+    views.push({ key: 'only', values: output.map((mask, i) => edits[i] === 0 ? mask : 0) })
+  }
+  return { frames, alignment, edits, reasons, views }
+}
+
+const reasonLabels = [
+  '화면 키프레임', '화면 페이드', '겹침 영상', '새긴 자막',
+  '원음 음량', '교체 음성', '추가 음원', '소리 페이드',
+]
+
+export function editReason(edit: number, reason: number) {
+  const labels = reasonLabels.filter((_, i) => reason & (1 << i))
+  for (const { bit, label } of captionFilters) if (edit & bit) labels.push(label)
+  return labels.join(' · ')
 }
 
 export function framesAt(spans: readonly Span[] | undefined, index: number): Position {
