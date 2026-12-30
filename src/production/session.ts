@@ -1,4 +1,4 @@
-import { runTimeline, type Delivery, type Product, type Source } from './timeline'
+import { runTimeline, type Assembly, type Delivery, type Product, type Source } from './timeline'
 import { revisionRoute, type RevisionHit, type RevisionOrigin } from './revision'
 import type { ReviewDraft } from './frames'
 import { createContext, useContext, useState, useRef, useCallback, useEffect, useMemo } from 'react'
@@ -100,6 +100,10 @@ export function useProductionState({ project, send, revision, notice, fail, show
     },
     [send, projectId]
   )
+  const session = useRef(query)
+  useEffect(() => {
+    session.current = query
+  }, [query])
   const row = current(body)
   const { shot } = row
   const board = useMemo(() => makeBoard(body), [body])
@@ -288,6 +292,24 @@ export function useProductionState({ project, send, revision, notice, fail, show
       setBusy('')
     }
   }
+  function acceptRestored(
+    expectedRev: number,
+    saved: { rev: number; timeline: Assembly; backupFailed: boolean }
+  ) {
+    if (
+      session.current !== query || flags.current.dirty || !ready ||
+      expectedRev !== revRef.current || saved.rev !== expectedRev + 1
+    ) return false
+    const next = { ...latest.current, timeline: saved.timeline }
+    history.current = empty()
+    baseline.current = next
+    track(next)
+    setRev((revRef.current = saved.rev))
+    setDelivery({})
+    setRevisionOrigin(null)
+    setBackupFailed(saved.backupFailed)
+    return true
+  }
   async function saveNow() {
     const next = latest.current
     if (!ready) throw Error('연출 데이터를 먼저 여세요.')
@@ -375,6 +397,7 @@ export function useProductionState({ project, send, revision, notice, fail, show
     setSheetTab,
     restore,
     rev,
+    acceptRestored,
     body,
     latest,
     board,

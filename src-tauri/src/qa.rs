@@ -121,6 +121,21 @@ pub fn folder() -> io::Result<PathBuf> {
                 | "editcancel"
                 | "editrace"
                 | "editempty"
+                | "editrestoreall"
+                | "editrestoreback"
+                | "editrestorepicture"
+                | "editrestoreverify"
+                | "editrestoresound"
+                | "editrestorecaptions"
+                | "editrestorebad"
+                | "editrestoreunlock"
+                | "editrestorerace"
+                | "editrestoreguard"
+                | "editrestoreequal"
+                | "editrestoreempty"
+                | "editrestoredirty"
+                | "editrestoredifferent"
+                | "editrestoreswitch"
                 | "editrecord"
                 | "editrecordprep"
                 | "editrecordbad"
@@ -225,7 +240,7 @@ pub fn page(web: &Webview<tauri::Wry>, event: &PageLoadPayload<'_>) {
         handle.exit(2);
     });
     let script = format!(
-        "window.__studioCase={};\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "window.__studioCase={};\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
         json!(case()),
         include_str!("../../tests/generation-qa.js"),
         include_str!("../../tests/production-qa.js"),
@@ -234,6 +249,7 @@ pub fn page(web: &Webview<tauri::Wry>, event: &PageLoadPayload<'_>) {
         include_str!("../../tests/editions-qa.js"),
         include_str!("../../tests/changes-qa.js"),
         include_str!("../../tests/alignment-qa.js"),
+        include_str!("../../tests/restore-qa.js"),
         include_str!("../../tests/record-qa.js"),
         include_str!("../../tests/timeline-qa.js"),
         include_str!("../../tests/desktop-qa.js")

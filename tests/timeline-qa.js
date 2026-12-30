@@ -1732,8 +1732,9 @@ window.timelineTest = async function ({
     trace.unique = await output(await setEdit(board, many))
     assert(trace.unique.reusedParts === 0 && trace.unique.frames === 117, '서로 다른 9개 부분 재사용 방지')
   }
-  if (scenario.startsWith('editchange') || scenario.startsWith('editalign') || scenario.startsWith('editrecord')) {
-    const test = scenario.startsWith('editrecord') ? window.recordTest :
+  if (scenario.startsWith('editchange') || scenario.startsWith('editalign') || scenario.startsWith('editrecord') || scenario.startsWith('editrestore')) {
+    const test = scenario.startsWith('editrestore') ? window.restoreTest :
+      scenario.startsWith('editrecord') ? window.recordTest :
       scenario.startsWith('editalign') ? window.alignmentTest : window.changesTest
     return test({
       scenario, trace, assert, until, refuse, load, query, go, cut, take, panel, size, snap, click, write,

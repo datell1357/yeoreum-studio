@@ -8,12 +8,14 @@ const MAIN: &str = "최종.mp4";
 pub(super) struct Edition {
     pub id: i64,
     pub(super) rev: i64,
-    time: i64,
+    pub(super) time: i64,
     pub hash: String,
     pub(super) file: String,
-    frames: u32,
+    pub(super) frames: u32,
     #[serde(skip)]
     pub manifest: Value,
+    #[serde(skip)]
+    pub(super) stamp: String,
 }
 
 fn matching(db: &Connection, project: &str, plan: &Plan, id: Option<i64>) -> Res<Vec<Edition>> {
@@ -36,7 +38,8 @@ fn history(
     let mut q = db
         .prepare(
             "SELECT id, created_at, target_id, artifact_sha256, json_extract(payload_json,'$.rev'),
-                json_extract(payload_json,'$.manifest'), json_extract(payload_json,'$.frames')
+                json_extract(payload_json,'$.manifest'), json_extract(payload_json,'$.frames'),
+                json_extract(payload_json,'$.stamp')
          FROM audit_events
          WHERE project_id=?1 AND event_type='timeline_exported' AND step_no=6
            AND json_extract(payload_json,'$.kind')='final'
@@ -85,6 +88,7 @@ fn history(
             file,
             hash,
             frames: r.get(6).map_err(msg)?,
+            stamp: r.get(7).map_err(msg)?,
             manifest,
         });
     }

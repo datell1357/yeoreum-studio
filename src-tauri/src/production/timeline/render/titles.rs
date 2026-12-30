@@ -19,7 +19,15 @@ struct Line<'a> {
 // SRT bytes in the verified file list, including the absence of a language.
 type Captions<'a> = (&'a plan::Edit, &'a Path, &'a [String]);
 
-fn verified_titles<'a>((edit, movie, names): Captions<'a>) -> Res<Vec<Title<'a>>> {
+fn verified_titles<'a>(source: Captions<'a>) -> Res<Vec<Title<'a>>> {
+    Ok(verified_tracks(source)?.states(0, source.0.frames()))
+}
+
+pub(in crate::production::timeline) fn check_subtitles(source: Captions<'_>) -> Res<()> {
+    verified_tracks(source).map(|_| ())
+}
+
+fn verified_tracks<'a>((edit, movie, names): Captions<'a>) -> Res<Tracks<'a>> {
     let tracks = Tracks::new(edit)?;
     for (language, lines) in LANGS.iter().zip(&tracks.0) {
         let name = format!("자막.{language}.srt");
@@ -33,7 +41,7 @@ fn verified_titles<'a>((edit, movie, names): Captions<'a>) -> Res<Vec<Title<'a>>
             }
         }
     }
-    Ok(tracks.states(0, edit.frames()))
+    Ok(tracks)
 }
 
 pub(in crate::production::timeline) fn captions_at(edit: &plan::Edit, index: u32) -> Res<Value> {

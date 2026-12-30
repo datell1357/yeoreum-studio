@@ -46,6 +46,7 @@ import {
 
 import { CueEditor } from './CueEditor'
 import { Changes } from './Changes.tsx'
+import { RestoreEdit } from './RestoreEdit'
 import { Editions } from './Editions'
 import { EffectsPanel } from './EffectsPanel'
 import { RevisionPlan } from './RevisionPlan'
@@ -425,6 +426,7 @@ function Deliver({
           최종 영상 렌더
         </button>
         <Changes frame={frame} seek={seek} />
+        <RestoreEdit frame={frame} seek={seek} />
         <Editions frame={frame} seek={seek} onDelivered={onDelivered} />
         {final && (
           <>

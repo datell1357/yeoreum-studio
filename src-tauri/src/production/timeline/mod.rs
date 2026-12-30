@@ -12,6 +12,8 @@ mod plan;
 mod player;
 mod relink;
 mod render;
+mod restore;
+mod restore_parts;
 mod scan;
 mod voice;
 use plan::Plan;
@@ -61,6 +63,32 @@ pub enum Request {
         end: u32,
     },
     Latest,
+    RestoreOptions {
+        rev: i64,
+    },
+    RestorePreview {
+        rev: i64,
+        id: i64,
+        hash: String,
+        stamp: String,
+        scope: restore_parts::Scope,
+        index: u32,
+    },
+    RestoreEdit {
+        rev: i64,
+        id: i64,
+        hash: String,
+        stamp: String,
+        scope: restore_parts::Scope,
+        result: String,
+        approved: bool,
+    },
+    UndoRestore {
+        rev: i64,
+        id: i64,
+        stamp: String,
+        approved: bool,
+    },
     ChangeCandidates {
         rev: i64,
     },
@@ -479,6 +507,33 @@ impl Backend {
                     return Err("Finder에서 열 수 없습니다.".into());
                 }
                 Ok(Value::Null)
+            }
+            RestoreOptions { rev } => {
+                self.production_scope(p, project, |db, w| restore::options(db, w, project, rev))
+            }
+            RestorePreview {
+                rev,
+                id,
+                hash,
+                stamp,
+                scope,
+                index,
+            } => self.production_scope(p, project, |db, w| {
+                restore::Target {
+                    rev,
+                    id,
+                    hash,
+                    stamp,
+                    scope,
+                }
+                .preview(db, w, project, index)
+            }),
+            RestoreEdit { .. } | UndoRestore { .. } => {
+                let _guard = self
+                    .producer
+                    .try_lock()
+                    .map_err(|_| "이미 출력 또는 검수 작업을 진행하고 있습니다.")?;
+                self.production_scope(p, project, |db, w| restore::write(db, w, project, request))
             }
             ChangeCandidates { rev } => {
                 self.production_scope(p, project, |db, w| changes::candidates(db, w, project, rev))

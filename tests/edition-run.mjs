@@ -1,4 +1,4 @@
-// One app-qa process at a time. Only cloned phase 7, 9 or 10 fixtures can be opened.
+// One app-qa process at a time. Only cloned phase 7, 9, 10 or 11 fixtures can be opened.
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { spawnSync, execFileSync } from 'node:child_process'
@@ -9,10 +9,11 @@ import {
 } from 'node:fs'
 
 const [task, name] = process.argv.slice(2)
+const restoring = task?.startsWith('restore-')
 const records = task?.startsWith('record-')
 const alignment = task?.startsWith('align-')
 const changes = task?.startsWith('change-')
-const group = records ? task.slice(7) : alignment ? task.slice(6) : changes ? task.slice(7) : task
+const group = restoring ? task.slice(8) : records ? task.slice(7) : alignment ? task.slice(6) : changes ? task.slice(7) : task
 const from = name?.match(/0[1-5]$/)?.[0] ?? '01'
 const fixtures = {
   mix:'s10mix'+from, equal:'s10equal01', none:'s10none01', voice:'s9new01',
@@ -20,7 +21,28 @@ const fixtures = {
   badprior:'s10mix01', badcurrent:'s10mix01', badlink:'s10mix01', unlock:'s10mix01',
   cancel:'s10stretch01', race:'s10stretch01', delivery:'s7cut04', fixed:'s7cut04',
 }
-const cases = records ? {
+const recovery = {
+  ...fixtures, all: 's10mix'+from, picture:'s11effects01', sound:'s11effects01', captions:'s11effects01',
+  race:'s10mix01', guard:'s10mix01', dirty:'s10mix01', different:'s11effects01', switch:'s12picture01',
+}
+const cases = restoring ? {
+  all: ['editrestoreall', 'editrestoreback'],
+  extended: ['editrestoreall', 'editrestoreback'],
+  picture: ['editrestorepicture', 'editrestoreverify'],
+  sound: ['editrestoresound', 'editrestoreverify'],
+  captions: ['editrestorecaptions', 'editrestoreverify'],
+  badprior: ['editrestorebad'],
+  badlink: ['editrestorebad'],
+  unlock: ['editrestoreunlock'],
+  race: ['editrestorerace'],
+  guard: ['editrestoreguard'],
+  equal: ['editrestoreequal'],
+  legacy: ['editrestoreempty'],
+  same: ['editrestoreempty'],
+  dirty: ['editrestoredirty'],
+  different: ['editrestoredifferent'],
+  switch: ['editrestoreswitch'],
+} : records ? {
   mix:['editrecord'], equal:['editrecord'], none:['editrecord'], voice:['editrecord'],
   legacy:['editrecord'], same:['editrecord'], effects:['editrecordprep','editrecord'],
   extended:['editrecord'], badprior:['editrecordbad'], badcurrent:['editrecordbad'],
@@ -70,17 +92,17 @@ const cases = records ? {
 }
 assert(Object.hasOwn(cases, group) && /^[a-z][a-z0-9]{1,18}$/.test(name) && /^0[1-5]$/.test(from))
 const binaries = { old: '_작업/8단계/qa-070', prior: '_작업/8단계/qa-070-seek' }
-const app = resolve((!records && !changes && !alignment ? binaries[group] : undefined) ?? 'src-tauri/target/debug/yeoreum-studio')
+const app = resolve((!restoring && !records && !changes && !alignment ? binaries[group] : undefined) ?? 'src-tauri/target/debug/yeoreum-studio')
 assert.equal(realpathSync(app).normalize('NFC'), app.normalize('NFC'))
 const symbols = execFileSync('/usr/bin/nm', [app], { encoding: 'utf8', maxBuffer: 100 * 1024 ** 2 })
 assert.match(symbols, / T _ys_qa_background$/m)
 const qa = realpathSync('_검수')
-const evidence = join(qa, records ? '11단계' : alignment ? '10단계' : changes ? '9단계' : '8단계')
-const run = (records ? 'P3-s11' : alignment ? 'P3-s10' : changes ? 'P3-s9' : 'P3-s8') + name
+const evidence = join(qa, restoring ? '12단계' : records ? '11단계' : alignment ? '10단계' : changes ? '9단계' : '8단계')
+const run = (restoring ? 'P3-s12' : records ? 'P3-s11' : alignment ? 'P3-s10' : changes ? 'P3-s9' : 'P3-s8') + name
 const root = join(qa, '앱-' + run)
 const long = alignment ? ['large', 'stretch'].includes(group) : changes ? ['cancel', 'extended'].includes(group) : ['old', 'prior', 'next', 'seek', 'cancel', 'race'].includes(group)
 const source = group === 'oldedit' ? 'pair' : long ? 'long' : 'cut'
-const fixture = records ? fixtures[group] : alignment && long ? 's9complete01' : 's7' + source + from
+const fixture = restoring ? recovery[group] : records ? fixtures[group] : alignment && long ? 's9complete01' : 's7' + source + from
 const prior = join(qa, '앱-P3-' + fixture)
 const check = (p) => assert.equal(realpathSync(p).normalize('NFC'), p.normalize('NFC'))
 check(prior)
@@ -117,7 +139,7 @@ db.prepare('update profiles set config_json=? where id=?').run(JSON.stringify(p)
 db.prepare('update projects set work_dir=? where id=?').run(local, project.id)
 db.exec('COMMIT')
 
-if (!records && !alignment && ['damage', 'missing', 'link', 'meta'].includes(group)) {
+if (!restoring && !records && !alignment && ['damage', 'missing', 'link', 'meta'].includes(group)) {
   const { target_id } = one(
     "SELECT target_id FROM audit_events WHERE event_type='timeline_exported' AND " +
     "json_extract(payload_json,'$.rev')=29 AND json_extract(payload_json,'$.kind')='final'"
@@ -142,7 +164,7 @@ if (group === 'altered') {
 db.close()
 
 for (const scenario of cases[group]) {
-  if (scenario==='editalignbad' || scenario==='editrecordbad') {
+  if (scenario==='editalignbad' || scenario==='editrecordbad' || scenario==='editrestorebad') {
     const inspect = new DatabaseSync(join(root, 'studio.sqlite'), { readOnly:true })
     const {target_id} = inspect.prepare("SELECT target_id FROM audit_events WHERE event_type='timeline_exported' AND " +
       "json_extract(payload_json,'$.kind')='final' AND json_extract(payload_json,'$.rev')=?").get(group==='changed'||group==='badcurrent'?33:32)
@@ -169,9 +191,9 @@ for (const scenario of cases[group]) {
   const path = join(root, scenario + '.json')
   const trace = existsSync(path) ? JSON.parse(readFileSync(path)) : {}
   const meta = {
-    run, from: records ? fixture : alignment && long ? 's9complete01' : source + from, group, scenario, time, elapsed: Date.now() - time, status: proc.status,
+    run, from: restoring || records ? fixture : alignment && long ? 's9complete01' : source + from, group, scenario, time, elapsed: Date.now() - time, status: proc.status,
     ok: trace.ok === true && trace.background === true && proc.status === 0 && trace.errors?.length === 0,
-    quickMs: trace.quickMs, quickUiMs: trace.quickUiMs, uiMs: trace.uiMs, scanMs: trace.scanMs, frames: trace.frames,
+    saveMs: trace.saveMs, undoMs: trace.undoMs, quickMs: trace.quickMs, quickUiMs: trace.quickUiMs, uiMs: trace.uiMs, scanMs: trace.scanMs, frames: trace.frames,
     checks: trace.checks?.length, openMs: trace.openMs, seekMs: trace.seekMs, deliverMs: trace.deliverMs,
   }
   appendFileSync(join(evidence, '실행이력.jsonl'), JSON.stringify(meta) + '\n')

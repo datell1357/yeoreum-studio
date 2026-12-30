@@ -1,4 +1,4 @@
-// Phases 9–11, task A. Decode both audited publications independently of the app's comparison.
+// Phases 9–12, task A. Decode both audited publications independently of the app's comparison.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual as same } from 'node:util'
 
 const qa = join(import.meta.dirname, '..', '_검수')
+const restoreRun = /^P3-s12(picture|sound|captions)01$/
 const legacyFrames = 164
 const maxFrames = 512 // Short fixtures only. Bounds both the LCS table and the raw PCM pipe.
 const longFrames = 43212 // 300 cuts plus one 12-frame insertion.
@@ -42,15 +43,18 @@ function read(path) {
   return readFileSync(path)
 }
 
-function traceAt(dir, aligned, record) {
+function traceAt(dir, aligned, record, scope) {
   const long = !record && aligned && existsSync(join(dir, 'editalignstretch.json'))
-  const name = record ? 'editrecord.json' : long ? 'editalignstretch.json' : aligned ? 'editalign.json' : 'editchanges.json'
+  const name = scope ? 'editrestoreverify.json' : record ? 'editrecord.json'
+    : long ? 'editalignstretch.json' : aligned ? 'editalign.json' : 'editchanges.json'
   const trace = JSON.parse(utf8.decode(read(join(dir, name))))
   assert(trace.ok === true && trace.background !== false && !trace.errors?.length, '앱 검사 실패')
   const { frames, masks, spans, repeated } = trace
   if (record) {
     // Audit the reported lengths and values against the files, including malformed or missing arrays.
     assert(trace.background === true && Array.isArray(trace.errors), '앱 편집 기록 검사 실패')
+    if (scope) assert(['rev', 'currentFrames', 'priorFrames'].every((k) => Object.hasOwn(trace, k)),
+      '복원판 번호 또는 발행 길이 누락')
   } else if (aligned) {
     assert(trace.background === true && Array.isArray(trace.errors) &&
       Number.isSafeInteger(frames) && frames > 0 && (long ? frames === longFrames : frames <= 2 * maxFrames) &&
@@ -69,7 +73,7 @@ function traceAt(dir, aligned, record) {
 }
 
 // A reissue may share both the revision and MP4 hash. Never select by latest revision or edit stamp.
-function publications(dir, trace, aligned, record) {
+function publications(dir, trace, aligned, record, scope) {
   const file = join(dir, 'studio.sqlite')
   regular(file)
   for (const suffix of ['-wal', '-shm', '-journal']) {
@@ -124,6 +128,7 @@ function publications(dir, trace, aligned, record) {
           same(base.manifest, event.manifest), '재납품 원발행 기록 불일치')
       }
       verifyRecords(db, dir, current, prior)
+      if (scope) verifyRestore(db, current, prior, scope, select)
     }
     return [current, prior]
   } finally {
@@ -132,6 +137,52 @@ function publications(dir, trace, aligned, record) {
 }
 
 const integer = (n, min, max) => Number.isSafeInteger(n) && n >= min && n <= max
+
+// Bind the pre-restore snapshot to the final export between the source and the restored edition.
+function verifyRestore(db, current, prior, scope, select) {
+  assert(prior.rev === 32 && current.rev === 34 && current.savedRev === current.rev &&
+    prior.audit.timeline && current.audit.timeline && !current.audit.origin, '부분 복원 발행판 오류')
+  const events = db.prepare(
+    "SELECT id, payload_json FROM audit_events WHERE project_id=? AND step_no=6 AND actor='human' " +
+    "AND event_type='timeline_edited' AND id>? AND id<? AND json_type(payload_json,'$.restore') IS NOT NULL"
+  ).all(current.project, prior.id, current.id)
+  assert(events.length === 1, '부분 복원 이력 누락 또는 중복')
+  const { rev, restore } = JSON.parse(events[0].payload_json)
+  assert(restore?.scope === scope && restore.id === prior.id && restore.hash === prior.hash &&
+    restore.stamp === prior.stamp && restore.result === current.stamp &&
+    (rev === undefined || rev === current.rev) && restore.beforeRev === current.rev - 1, '복원 대상·범위·결과 불일치')
+  const row = db.prepare(
+    "SELECT id, artifact_sha256 hash FROM audit_events WHERE project_id=? AND event_type='timeline_exported' " +
+    "AND id>? AND id<? AND json_extract(payload_json,'$.kind')='final' ORDER BY id DESC LIMIT 1"
+  ).get(current.project, prior.id, events[0].id)
+  assert(row && digest(row.hash), '복원 직전 발행 기록 누락')
+  const previous = select(row)
+  const before = previous.timeline
+  const source = prior.timeline
+  assert(before && previous.rev === restore.beforeRev && previous.stamp === restore.beforeStamp &&
+    same(before, restore.before) && sha(JSON.stringify(restore.before)) === restore.beforeStamp,
+    '복원 직전 편집 원문 또는 지문 불일치')
+  assert(same(before.clips.map((c) => [c.take, c.start, c.end]), prior.audit.takes) &&
+    same(sourceFrames(previous), sourceFrames(prior)), '부분 복원 컷 구성 또는 속도 불일치')
+
+  // Preserve omission as well as explicit empty, null and default values.
+  const [globalKeys, clipKeys] = {
+    picture: [['overlays'], ['motion', 'fadeIn', 'fadeOut']],
+    sound: [[], ['script', 'patches', 'volume', 'sound', 'level', 'audioIn', 'audioOut']],
+    captions: [['cues', 'burn'], ['captions']],
+  }[scope]
+  function copyFields(target, from, keys) {
+    for (const key of keys) {
+      if (Object.hasOwn(from, key)) target[key] = from[key]
+      else delete target[key]
+    }
+  }
+  const expected = structuredClone(before)
+  copyFields(expected, source, globalKeys)
+  expected.clips.forEach((clip, i) => copyFields(clip, source.clips[i], clipKeys))
+  assert(!same(expected, before) && same(expected, current.timeline), '선택 항목 복원 또는 선택 밖 설정 보존 실패')
+  current.restore = { id: events[0].id, scope, previous }
+}
 
 function verifiedBytes(root, rel, hash) {
   assert(digest(hash) && rel.split('/').every((part) => part && part !== '.' && part !== '..' &&
@@ -693,6 +744,18 @@ function compare(a, b, trace, expected, pair) {
   if (pair) {
     Object.assign(result, editComparison(pair, a, b, positions, masks))
     checkRecord(trace, expected, result, pair[0].savedRev)
+    if (pair[0].restore) {
+      // The cut clocks are identical. Burned text belongs to captions, even when it changes pixels.
+      const { scope, previous } = pair[0].restore
+      const before = editComparison([previous, pair[1]], inspect(previous).tracks, b, positions, [])
+      const removed = { picture: 7, sound: 240, captions: 8 }[scope]
+      for (const [frame, reason] of before.reasons.entries()) {
+        const subtitles = scope === 'captions' ? 0 : before.edits[frame] & 28
+        if (result.reasons[frame] !== (reason & ~removed) || (result.edits[frame] & 28) !== subtitles) {
+          mismatches.push({ frame, fields: ['restore'] })
+        }
+      }
+    }
     return result
   }
   if (expected) checkPositions(trace, expected, mismatches)
@@ -706,18 +769,21 @@ function compare(a, b, trace, expected, pair) {
 
 function verify(run) {
   const dir = folder(join(qa, '앱-' + run))
-  const record = run.startsWith('P3-s11')
+  const scope = restoreRun.exec(run)?.[1]
+  const record = run.startsWith('P3-s11') || Boolean(scope)
   const aligned = record || (run.startsWith('P3-s10') && (existsSync(join(dir, 'editalign.json')) ||
     existsSync(join(dir, 'editalignstretch.json')) || !existsSync(join(dir, 'editchanges.json'))))
-  const trace = traceAt(dir, aligned, record)
-  const pair = publications(dir, trace, aligned, record)
+  const readTrace = () => traceAt(dir, aligned, record, scope)
+  const trace = readTrace()
+  const readPair = () => publications(dir, trace, aligned, record, scope)
+  const pair = readPair()
   const expected = aligned ? alignment(...pair) : null
   const [current, prior] = pair.map((event) => inspect(event, aligned))
   const size = probe(current)
   assert(same(size, probe(prior)), '두 영상의 화면 크기 불일치')
   if (record) assert(same(size, pair[0].size), '편집과 MP4 화면 크기 불일치')
   const measured = compare(decode(current, size), decode(prior, size), trace, expected, record ? pair : null)
-  assert(same(trace, traceAt(dir, aligned, record)) && same(pair, publications(dir, trace, aligned, record)),
+  assert(same(trace, readTrace()) && same(pair, readPair()),
     '판독 중 앱 결과 또는 발행 기록 변경')
   for (const event of pair) inspect(event)
   const [now, then] = pair.map(({ id, rev, hash }) => ({ id, rev, hash }))
@@ -730,8 +796,9 @@ function verify(run) {
 
 const runs = process.argv.slice(2)
 const report = { ok: false, total: runs.length, passed: 0, results: [] }
-if (!runs.length || runs.some((run) => !/^P3-s(?:9|10|11)[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(run)) || new Set(runs).size !== runs.length) {
-  report.error = '중복 없이 P3-s9, P3-s10 또는 P3-s11로 시작하는 시험 이름을 하나 이상 지정하세요.'
+if (!runs.length || runs.some((run) => !/^P3-s(?:9|10|11)[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(run) &&
+  !restoreRun.test(run)) || new Set(runs).size !== runs.length) {
+  report.error = '중복 없이 9~11단계 또는 12단계 부분 복원 시험 이름을 하나 이상 지정하세요.'
 } else {
   for (const run of runs) {
     try {
