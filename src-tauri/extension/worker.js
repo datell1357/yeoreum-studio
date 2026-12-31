@@ -87,6 +87,34 @@ async function stop(job) {
   if (job?.key) await send(job, 'stop').catch(() => {})
   await store.remove('job')
 }
+// Aside can replace download({ filename }) with a generic name for an
+// extensionless URL. Reassert this ticket only while our selected file starts.
+async function downloadSelected(url, filename) {
+  const names = chrome.downloads.onDeterminingFilename
+  const choice = { filename, conflictAction: 'uniquify' }
+  let id
+  const release = () => {
+    clearTimeout(timer)
+    names.removeListener(assign)
+  }
+  const assign = (item, suggest) => {
+    if (item.byExtensionId !== chrome.runtime.id || item.url !== url || (id !== undefined && id !== item.id)) {
+      suggest()
+      return
+    }
+    suggest(choice)
+    release()
+  }
+  const timer = setTimeout(release, 24000)
+  names.addListener(assign)
+  try {
+    id = await chrome.downloads.download({ url, ...choice, saveAs: false })
+    return id
+  } catch (error) {
+    release()
+    throw error
+  }
+}
 async function onMessage(request) {
   let job = await state()
   if (request.action === 'reset') {
@@ -139,12 +167,7 @@ async function onMessage(request) {
     const name = /^Yeoreum-[a-f0-9-]{36}\.(mp4|png|jpg|jpeg|ysimage)$/.exec(ticket.file)
     if (!name || name[1] !== selected.ext) fail(blocked)
     try {
-      const id = await chrome.downloads.download({
-        url: selected.url,
-        filename: ticket.file,
-        conflictAction: 'uniquify',
-        saveAs: false,
-      })
+      const id = await downloadSelected(selected.url, ticket.file)
       await send(job, 'started', { tab, download: id })
       job = { ...job, id, ...ticket, phase: 'receiving' }
       await set(job)
