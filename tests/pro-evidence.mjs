@@ -5,7 +5,7 @@ import { join, dirname } from 'node:path'
 import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 const [run, scenario] = process.argv.slice(2)
-assert.match(run, /^P3-s[57][a-z0-9]+$/)
+assert.match(run, /^P3-s(?:[57]|22)[a-z0-9]+$/)
 assert.match(scenario, /^edit[a-z]+$/)
 const root = realpathSync('_검수')
 const dir = realpathSync(join(root, '앱-' + run))
@@ -472,7 +472,7 @@ if (scenario === 'editstart') {
 }
 function decodeAlso(p) {
   const samples = pcm(p)
-  const temp = mkdtempSync(join(root, '7단계', '독립검사', '대조-'))
+  const temp = mkdtempSync(join(root, run.startsWith('P3-s22') ? '22단계' : '7단계', '독립검사', '대조-'))
   const copy = join(temp, 'decoded.pcm')
   raw('src-tauri/media/ffmpeg', [
     '-v',
@@ -521,6 +521,32 @@ function changed(a, b, first, last) {
     return n > 25 ? [i] : []
   })
   return frames
+}
+if (scenario === 'editbenchreal') {
+  const source = local('03_테이크/외부 생성 원본.mp4')
+  const [item] = t.inputs
+  assert.equal(item.hash, hash(readFileSync(source)))
+  assert.deepEqual([item.start, item.end, planes(source).length], [0, 96, 97])
+  for (const [key, line] of [['before', '오후의 작업실'], ['after', '늦은 오후, 작업실']]) {
+    verify(key, 96)
+    assert.equal(srt(key), cue(1, 12, 84, line))
+  }
+  const prior = planes(path('before'))
+  const updated = planes(path('after'))
+  out.burned = changed(prior, updated, 480 * 500, 480 * 820)
+  assert.deepEqual(out.burned, seq(72, 12))
+  assert.equal(hash(pcm(path('before'))), hash(pcm(path('after'))))
+  out.input = { frames: 97, used: 96, sha256: item.hash }
+}
+if (scenario === 'editbenchpair') {
+  const before = report('editbenchsame')
+  t.first = before.captioned
+  verify('first', 164)
+  verify('captioned', 164)
+  assert.equal(srt('first'), srt('captioned'))
+  const replayed = streams(path('captioned'))
+  out.equal = streams(path('first')).map((s, i) => s === replayed[i])
+  assert.deepEqual(out.equal, [true, true])
 }
 if (scenario === 'editbenchsame') {
   const before = report('editbenchchange')

@@ -23,6 +23,7 @@ pub struct Render {
     frames: u32,
     keys: Vec<u32>,
     next: u32,
+    rough: Option<rough_cut::Plan>,
 }
 fn png(text: &str, width: u32, height: u32) -> Res<Vec<u8>> {
     if text.len() > 4 * 1024 * 1024 {
@@ -162,13 +163,21 @@ impl Render {
         if self.dir.path().parent() != Some(slot.as_path()) || self.dir.path().is_symlink() {
             return Err(CHANGED.into());
         }
-        let name = format!("프리비즈_{}_{}", self.code, &self.job[..12]);
+        let kind = if self.rough.is_some() {
+            "블록시안"
+        } else {
+            "프리비즈"
+        };
+        let name = format!("{kind}_{}_{}", self.code, &self.job[..12]);
         let dst = resolve(&slot, &name)?;
         if dst.exists() {
             return Err("같은 이름의 프리비즈가 있습니다.".into());
         }
         let output = self.dir.path().join("output");
         let hash = file_hash(&output.join("preview.mp4"))?;
+        if let Some(plan) = &self.rough {
+            return plan.publish(db, &self.project, &output, &dst, self.rev, &hash, &info);
+        }
         let mut images = Vec::new();
         for i in &self.keys {
             let file = format!("key_{i:06}.png");
@@ -238,19 +247,28 @@ impl Backend {
         w: &Workspace,
         project: &str,
         rev: i64,
+        block: bool,
     ) -> Res<Value> {
         let mut pending = self.render.try_lock().map_err(|_| BUSY)?;
         if pending.is_some() {
             return Err(BUSY.into());
         }
         let scene = draft::Scene::open(db, w, project, rev)?;
-        model::verify(&w.profile, w.project(project)?, &scene.shot)?;
+        let rough = if block {
+            Some(rough_cut::plan(db, w, project, &scene)?)
+        } else {
+            model::verify(&w.profile, w.project(project)?, &scene.shot)?;
+            None
+        };
         let (width, height) = match string(&scene.shot["aspect"])? {
             "9:16" => (432, 768),
             "1:1" => (512, 512),
             _ => (768, 432),
         };
-        let frames = draft::frames(&scene.shot)?;
+        let frames = match &rough {
+            Some(plan) => plan.frames,
+            None => draft::frames(&scene.shot)?,
+        };
         let mut at = 0u32;
         let mut keys = vec![];
         for c in items(&scene.shot["cuts"])? {
@@ -258,7 +276,11 @@ impl Backend {
             keys.extend([at, at + n / 2, at + n - 1]);
             at += n;
         }
-        keys.dedup();
+        if block {
+            keys.clear();
+        } else {
+            keys.dedup();
+        }
         let slot = folder(&w.locate(db, Some(project))?, ws::SLOTS[2])?;
         let dir = tempfile::Builder::new()
             .prefix(".ys-frames-")
@@ -281,6 +303,7 @@ impl Backend {
             height,
             job,
             next: 0,
+            rough,
         });
         Ok(response)
     }
@@ -352,7 +375,7 @@ pub fn artifact(
             STANDARD.encode(read_blob(&path, 4 << 20)?)
         )));
     }
-    let valid:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM docs WHERE project_id=?1 AND k LIKE 'previs/%' AND ?2 IN(json_extract(v,'$.still'),json_extract(v,'$.depth'),json_extract(v,'$.file'))) OR EXISTS(SELECT 1 FROM prompt_versions v JOIN scenes s ON v.scene_id=s.id JOIN blocks b ON b.id=s.block_id WHERE b.project_id=?1 AND json_extract(v.preflight_report_json,'$.file')=?2)",params![project,file],|r|r.get(0)).map_err(msg)?;
+    let valid:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM docs WHERE project_id=?1 AND k LIKE 'previs/%' AND ?2 IN(json_extract(v,'$.still'),json_extract(v,'$.depth'),json_extract(v,'$.file'))) OR EXISTS(SELECT 1 FROM docs WHERE project_id=?1 AND k='rough_cut' AND ?2=json_extract(v,'$.file')) OR EXISTS(SELECT 1 FROM prompt_versions v JOIN scenes s ON v.scene_id=s.id JOIN blocks b ON b.id=s.block_id WHERE b.project_id=?1 AND json_extract(v.preflight_report_json,'$.file')=?2)",params![project,file],|r|r.get(0)).map_err(msg)?;
     if !valid {
         return Err(DENIED.into());
     }

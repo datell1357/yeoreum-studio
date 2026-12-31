@@ -9,7 +9,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
-pub(super) use titles::stamp as subtitle_stamp;
+pub(in crate::production) use titles::stamp as subtitle_stamp;
 pub(super) use titles::{captions_at, check_subtitles, compare_captions};
 
 pub(super) struct Job<'a> {

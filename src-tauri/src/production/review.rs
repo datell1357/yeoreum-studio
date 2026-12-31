@@ -1,5 +1,7 @@
 use super::*;
 use takes::Take;
+#[path = "review_continuity.rs"]
+pub(super) mod continuity;
 #[path = "review_range.rs"]
 mod range;
 use range::Bounds;

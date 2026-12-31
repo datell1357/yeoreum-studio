@@ -1,13 +1,42 @@
 //! Official CLI only. A saved remote node must be an exact, single-output
 //! match before quoting. Draft creation is a separate, confirmed action.
+pub(super) mod ledger;
 pub(super) mod prepare;
 pub(super) mod receipts;
+#[cfg(test)]
+mod stage19;
 use super::*;
 use std::sync::atomic::AtomicBool;
 use zeroize::Zeroizing;
 const BAD: &str = "Dreamina의 공식 명령 응답을 확인할 수 없습니다.";
 const CHANGED_NODE:&str="원격 노드의 원문, 모델, 화면비 또는 수량이 다릅니다. 같은 설정으로 저장한 단일 노드를 선택하세요.";
 const OWNER: &str = "dreamina";
+const ACCOUNT_CHANGED: &str = "로그인 상태가 바뀌었습니다. 연결과 견적을 다시 확인하세요.";
+// Local approval tags expire on restart. Recovery uses only the durable owner scope.
+static SESSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(uid);
+fn login_tag(session: &str) -> String {
+    ws::sha(format!("{}:{session}", *SESSION).as_bytes())
+}
+pub(super) fn label(scope: &str) -> String {
+    ws::sha(scope.as_bytes())[..10].to_string()
+}
+pub(super) fn source(version: &str, shot: &Value) -> Res<String> {
+    Ok(ws::sha(
+        json!([
+            version,
+            shot["id"],
+            shot["platform"],
+            shot["model"],
+            draft::raw(shot)?,
+            shot["refs"],
+            shot["aspect"],
+            draft::frames(shot)?,
+            shot["branch"]
+        ])
+        .to_string()
+        .as_bytes(),
+    ))
+}
 fn call(p: &WorkspaceProfile, args: &[&str]) -> Res<Value> {
     #[cfg(feature = "app-qa")]
     if crate::qa::local_orders() {
@@ -140,14 +169,16 @@ pub fn status(p: &WorkspaceProfile) -> Res<Value> {
             json!({"ready":false,"version":version,"reason":"공식 CLI에서 먼저 로그인하세요."}),
         );
     }
+    let (session, _, scope) = scoped_wallet(p)?;
     let images = catalog(p, "image")?;
     let videos = catalog(p, "video")?;
     Ok(
-        json!({"ready":true,"schema":2,"version":version,"images":images,"videos":videos,"models":(images.iter().chain(&videos).collect::<Vec<_>>())}),
+        json!({"ready":true,"schema":2,"version":version,"authScope":label(&scope),"login":login_tag(&session),"images":images,"videos":videos,"models":(images.iter().chain(&videos).collect::<Vec<_>>())}),
     )
 }
 pub(super) fn valid(remote: &str, node: &str) -> Res<()> {
     if uuid::Uuid::parse_str(remote).is_err()
+        || remote.len() != 36
         || node.len() < 3
         || node.len() > 128
         || node.starts_with('-')
@@ -165,7 +196,8 @@ fn show(p: &WorkspaceProfile, remote: &str, node: &str) -> Res<Value> {
         p,
         &["node", "show", "--project-id", remote, "--node-id", node],
     )?;
-    if items(&result["nodes"])?.len() != 1
+    if result.get("projectId").is_some_and(|id| id != remote)
+        || items(&result["nodes"])?.len() != 1
         || result["nodes"][0]["node"]["nodeId"] != node
         || !result["draftVersion"].is_u64()
     {
@@ -226,7 +258,10 @@ pub struct Quote {
     pub hash: String,
     pub credits: u64,
     subject: Value,
-    scope: String,
+    pub(super) scope: String,
+    pub(super) draft: u64,
+    session: String,
+    input: String,
     pub video: bool,
 }
 fn exact_item(v: &Value, node: &str) -> Res<()> {
@@ -264,7 +299,7 @@ pub fn quote(
     if draft::is_web(&scene.shot) || scene.shot["branch"]["kind"] == "incremental_edit" {
         return Err("이 판은 참조를 포함해 웹 브리지로 전달하세요.".into());
     }
-    let scope = scoped_wallet(p)?.2;
+    let (session, _, scope) = scoped_wallet(p)?;
     let snapshot = show(p, remote, node)?;
     let target = &snapshot["nodes"][0]["node"];
     matches_shot(&scene.shot, target)?;
@@ -287,14 +322,21 @@ pub fn quote(
     )?;
     let credits = amount(&q, node, &snapshot["draftVersion"])?;
     let subject = q["consumptionSubject"].clone();
+    if subject.is_null() || subject == "" {
+        return Err("견적의 결제 주체를 확인할 수 없습니다.".into());
+    }
+    let input = source(version, &scene.shot)?;
     let hash = ws::sha(
         json!([
             scope,
+            login_tag(&session),
+            input,
             version,
             scene.rev,
             remote,
             node,
             snapshot["draftVersion"],
+            target["type"],
             target["generation"],
             subject,
             credits,
@@ -308,6 +350,9 @@ pub fn quote(
         credits,
         subject,
         scope,
+        session,
+        input,
+        draft: snapshot["draftVersion"].as_u64().ok_or(BAD)?,
         video,
     })
 }
@@ -332,7 +377,7 @@ pub fn pending_jobs(db: &Connection, project: &str) -> Res<Vec<Value>> {
 }
 fn ensure_unique(db: &Connection, project: &str, remote: &str, node: &str) -> Res<()> {
     for old in pending_jobs(db, project)? {
-        if old["node"] == node && old["remote"] == remote {
+        if old["node"] == node && string(&old["remote"])?.eq_ignore_ascii_case(remote) {
             return Err(pending(string(&old["submit"])?));
         }
     }
@@ -391,6 +436,10 @@ pub fn run(
     if q.hash != expected || q.credits != ceiling {
         return Err("견적이 바뀌었습니다. 재확인 후 승인하세요.".into());
     }
+    b.production_scope(Some(&p.id), project, |db, _| {
+        ledger::check_draft(db, project, &version, &remote, &node, &q.scope)?;
+        receipts::unused(db, project, &version, &remote, &node)
+    })?;
     if let Some(key) = epoch {
         b.production_scope(Some(&p.id), project, |db, w| {
             w.policy.quote(db, project, key, &q.subject, ceiling)
@@ -428,17 +477,21 @@ pub fn run(
         }
         let details=&current.as_ref().ok_or("잔액을 확인하지 못해 중지했습니다.")?.1;
         if current.as_ref().is_none_or(|v|v.2!=q.scope){return Err(receipts::ACCOUNT.into())}
+        if current.as_ref().is_none_or(|v|v.0!=q.session){return Err(ACCOUNT_CHANGED.into())}
+        if w.profile.prefs.bins.get(OWNER) != p.prefs.bins.get(OWNER) {return Err(CHANGED.into())}
         if let Err(e)=balance(details,ceiling){
             if let Some(key)=epoch{w.policy.halt(key,"크레딧 잔액을 확인한 뒤 실행 방식을 다시 정하세요.")}
             return Err(e)
         }
         credit_budget::reserve_with(db,project,OWNER,&expected,&cap,|tx|{
             ensure_unique(tx,project,&remote,&node)?;
+            ledger::check_draft(tx,project,&version,&remote,&node,&q.scope)?;
             receipts::unused(tx,project,&version,&remote,&node)?;
             let scene=target_version(tx,w,project,rev,&version,OWNER)?;
+            if source(&version,&scene.shot)? != q.input { return Err(CHANGED.into()) }
             let check=scene.check(w,project,Operation::Inspect,exceptions)?;
             w.submission(tx,check,approved||epoch.is_some(),Some((OWNER,&expected,&cap)))?;
-            storage::cas(tx,project,&key,&json!({"scope":q.scope,"state":"unknown","model":scene.shot["model"],"aspect":scene.shot["aspect"],"frames":draft::frames(&scene.shot)?,"created":now(),"remote":remote,"node":node,"version":version,"scene":scene.id,"image":!q.video,"request":expected,"submit":submit,"ceiling":ceiling}),0)?;
+            storage::cas(tx,project,&key,&json!({"scope":q.scope,"state":"unknown","model":scene.shot["model"],"aspect":scene.shot["aspect"],"frames":draft::frames(&scene.shot)?,"created":now(),"remote":remote,"node":node,"version":version,"scene":scene.id,"image":!q.video,"request":expected,"submit":submit,"ceiling":ceiling,"input":q.input,"draftVersion":q.draft}),0)?;
             Ok(())
         })
     })?;
@@ -474,11 +527,16 @@ fn settled_amount(status: &Value, rows: &[&Value], submit: &str) -> Res<Option<u
     if status["operationRef"] != submit {
         return Err(BAD.into());
     }
+    let success = |v: &Value| {
+        v.as_str()
+            .is_some_and(|s| receipts::state(&s.to_ascii_lowercase()) == "succeeded")
+    };
+    if !success(&status["state"]) || status["resources"].is_null() {
+        return Ok(None);
+    }
     let resources = items(&status["resources"])?;
-    let success = |v: &Value| matches!(v.as_str(), Some("succeeded" | "success" | "completed"));
     if rows.len() != 1
         || resources.len() != 1
-        || !success(&status["state"])
         || !success(&resources[0]["state"])
         || rows[0]["submitId"] != submit
         || !rows[0]["resourceId"].is_string()
@@ -488,24 +546,121 @@ fn settled_amount(status: &Value, rows: &[&Value], submit: &str) -> Res<Option<u
     }
     Ok(rows[0]["creditsAmount"].as_u64())
 }
-pub fn recover(b: &Backend, p: &WorkspaceProfile, project: &str, submit: &str) -> Res<Value> {
-    if uuid::Uuid::parse_str(submit).is_err() {
-        return Err(INVALID.into());
+// Reconcile only correlated provider records. A failed, ambiguous or incomplete
+// response does not release a hold and cannot replace a confirmed charge.
+fn reconcile(
+    data: &Value,
+    status: &Value,
+    resources: &[Value],
+    video: impl FnOnce(&str) -> Res<Value>,
+) -> Res<Value> {
+    let submit = string(&data["submit"])?;
+    let remote = string(&data["remote"])?;
+    if status.get("projectId").is_some_and(|id| id != remote)
+        || status.get("nodeId").is_some_and(|id| id != &data["node"])
+    {
+        return Err(BAD.into());
     }
-    let key = format!("dreamina/{submit}");
+    let rows: Vec<_> = resources
+        .iter()
+        .filter(|v| v["submitId"] == submit)
+        .collect();
+    let amount = settled_amount(status, &rows, submit)?;
+    let mut next = data.clone();
+    let raw = string(&status["state"])?.to_ascii_lowercase();
+    next["state"] = json!(receipts::state(&raw));
+    next["results"] = json!(rows.len());
+    next["issue"] = Value::Null;
+    let Some(n) = amount else {
+        if !data["settled"].is_null() {
+            return Err(CHANGED.into());
+        }
+        if next["state"] == "succeeded" {
+            next["issue"] = json!(if rows.len() == 1 && !rows[0]["creditsAmount"].is_u64() {
+                "cost_missing"
+            } else {
+                "ambiguous"
+            });
+        }
+        return Ok(next);
+    };
+    let resource = string(&rows[0]["resourceId"])?;
+    valid(remote, resource)?;
+    if (!data["resource"].is_null() && data["resource"] != resource)
+        || (!data["settled"].is_null() && data["settled"] != n)
+        || [rows[0], &status["resources"][0]].iter().any(|r| {
+            r.get("projectId").is_some_and(|id| id != remote)
+                || r.get("nodeId").is_some_and(|id| id != &data["node"])
+                || r.get("submitId").is_some_and(|id| id != submit)
+        })
+    {
+        return Err(CHANGED.into());
+    }
+    if n > data["ceiling"].as_u64().ok_or(BAD)?
+        || status["resources"][0]
+            .get("creditsAmount")
+            .is_some_and(|x| x != n)
+    {
+        next["issue"] = json!("cost_conflict");
+        return Ok(next);
+    }
+    next["resource"] = json!(resource);
+    next["settled"] = json!(n);
+    if next["image"] == false {
+        let response = video(resource);
+        if let Ok(r) = &response {
+            if r["resourceId"] != resource
+                || r.get("projectId").is_some_and(|id| id != remote)
+                || r.get("submitId").is_some_and(|id| id != submit)
+                || r.get("nodeId").is_some_and(|id| id != &data["node"])
+            {
+                return Err(CHANGED.into());
+            }
+            if r.get("creditsAmount").is_some_and(|x| x != n) {
+                next["settled"] = data["settled"].clone();
+                next["issue"] = json!("cost_conflict");
+                return Ok(next);
+            }
+        }
+        match response.and_then(|r| receipts::spec(&r, resource, &next)) {
+            Ok(spec) => next["video"] = spec,
+            Err(_) => next["issue"] = json!("spec"),
+        }
+    }
+    Ok(next)
+}
+
+fn persist(db: &mut Connection, project: &str, job: &Value, next: &Value) -> Res<()> {
+    let data = &job["value"];
+    let submit = string(&data["submit"])?;
+    let request = string(&data["request"])?;
+    let record = |db: &Connection| -> Res<()> {
+        if data != next {
+            storage::cas(
+                db,
+                project,
+                &format!("dreamina/{submit}"),
+                next,
+                job["rev"].as_i64().ok_or(BAD)?,
+            )?;
+        }
+        Ok(())
+    };
+    if let Some(n) = next["settled"].as_u64() {
+        credit_budget::accepted(db, project, OWNER, request, submit)?;
+        credit_budget::settle_with(db, project, OWNER, request, &n.to_string(), record)
+    } else {
+        record(db)
+    }
+}
+
+pub fn recover(b: &Backend, p: &WorkspaceProfile, project: &str, submit: &str) -> Res<Value> {
     let job = b.production_scope(Some(&p.id), project, |db, _| {
-        storage::doc(db, project, &key)
+        receipts::receipt(db, project, submit)
     })?;
     let data = &job["value"];
-    if data["submit"] != submit {
-        return Err("현재 작품에 해당 접수 번호가 없습니다.".into());
-    }
-    let (remote, node, request) = (
-        string(&data["remote"])?,
-        string(&data["node"])?,
-        string(&data["request"])?,
-    );
-    valid(remote, node)?;
+    let remote = string(&data["remote"])?;
+    let node = string(&data["node"])?;
     receipts::check_account(p, data)?;
     if data["settled"].is_u64() && (data["image"] == true || data["video"].is_object()) {
         return Ok(receipts::report(data));
@@ -514,47 +669,14 @@ pub fn recover(b: &Backend, p: &WorkspaceProfile, project: &str, submit: &str) -
     if status["operationRef"] != submit {
         return Err(BAD.into());
     }
-    let state = string(&status["state"])?;
     let snapshot = show(p, remote, node)?;
-    let resources = &snapshot["nodes"][0]["node"]["resources"];
-    let rows: Vec<_> = items(resources)?
-        .iter()
-        .filter(|v| v["submitId"] == submit)
-        .collect();
-    let settled = settled_amount(&status, &rows, submit)?;
-    let mut next = data.clone();
-    next["state"] = json!(receipts::state(state));
-    next["results"] = json!(rows.len());
-    if let Some(n) = settled {
-        let resource = string(&rows[0]["resourceId"])?;
-        valid(remote, resource)?;
-        if !data["resource"].is_null() && data["resource"] != resource {
-            return Err(CHANGED.into());
-        }
-        next["resource"] = json!(resource);
-        next["settled"] = json!(n);
-        if next["image"] == false {
-            if let Ok(spec) = receipts::video_spec(p, remote, resource, &next) {
-                next["video"] = spec;
-            }
-        }
-    } else if !data["settled"].is_null() {
-        return Err(CHANGED.into());
-    }
+    let resources = items(&snapshot["nodes"][0]["node"]["resources"])?;
+    let next = reconcile(data, &status, resources, |resource| {
+        call(p, &["resource", "get", resource, "--project-id", remote])
+    })?;
     receipts::check_account(p, data)?;
     b.production_scope(Some(&p.id), project, |db, _| {
-        let record = |db: &Connection| -> Res<()> {
-            if data != &next {
-                storage::cas(db, project, &key, &next, job["rev"].as_i64().ok_or(BAD)?)?;
-            }
-            Ok(())
-        };
-        if let Some(n) = settled {
-            credit_budget::accepted(db, project, OWNER, request, submit)?;
-            credit_budget::settle_with(db, project, OWNER, request, &n.to_string(), record)
-        } else {
-            record(db)
-        }
+        persist(db, project, &job, &next)
     })?;
     Ok(receipts::report(&next))
 }
@@ -596,7 +718,6 @@ pub(super) fn collect(
     }
     let submit = string(&result["submit"])?;
     let resource = string(&result["resource"])?;
-    let key = format!("dreamina/{submit}");
     let scope = Some(p.id.as_str());
     let verify = |w: &Workspace| -> Res<()> {
         if epoch.is_some_and(|key| !w.policy.same(key, project)) {
@@ -606,13 +727,25 @@ pub(super) fn collect(
     };
     let job = b.production_scope(scope, project, |db, w| {
         verify(w)?;
-        storage::doc(db, project, &key)
+        let job = receipts::receipt(db, project, submit)?;
+        ledger::published(db, w, project, &job["value"])?;
+        Ok(job)
     })?;
     let data = &job["value"];
     let remote = string(&data["remote"])?;
     let version = string(&data["version"])?;
-    if data["image"] != true || data["submit"] != submit {
+    if data["image"] != true
+        || data["submit"] != submit
+        || data["resource"] != resource
+        || data["settled"] != result["settled"]
+    {
         return Err(BAD.into());
+    }
+    receipts::check_account(p, data)?;
+    if !data["take"].is_null() {
+        return b.production_scope(scope, project, |db, w| {
+            ledger::verify_received(db, w, project, submit)
+        });
     }
     valid(remote, resource)?;
     let base = format!("참조_Dreamina_{}", &ws::sha(submit.as_bytes())[..20]);
@@ -655,6 +788,7 @@ pub(super) fn collect(
             path.to_str().ok_or(BAD)?,
         ],
     )?;
+    receipts::check_account(p, data)?;
     let ext = downloaded(&path, resource, &response)?;
     let info = media::inspect(app, &path, ext)?;
     if info.hash != response["sha256"] {

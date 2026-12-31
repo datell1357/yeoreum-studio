@@ -19,6 +19,7 @@ mod portable_archive;
 mod receive;
 mod relink;
 mod render;
+pub(super) use render::subtitle_stamp;
 mod restore;
 mod restore_parts;
 mod retained;

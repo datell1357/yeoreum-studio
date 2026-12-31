@@ -588,7 +588,7 @@ window.generationTest = async function (ctx) {
     trace.node = node
     trace.timing.prepare = Math.round(performance.now() - start)
     await dismiss()
-    const repeat = await call('prepare', { version, rev, remote, approved: true })
+    const repeat = await call('prepare', { version, rev, remote, existing: node, approved: true })
     assert(repeat.node === node, '동일 초안 다시 열면 노드 번호 유지')
     const t = performance.now()
     await press('저장된 노드 견적 확인')
@@ -682,7 +682,9 @@ window.generationTest = async function (ctx) {
     const a = candidates.find((c) => c.file === '결과A.mp4'),
       b = candidates.find((c) => c.file === '결과B.mp4')
     const attach = (param) =>
-      call('attach', { submit, file: a.file, hash: a.info.hash, approved: true, ...param })
+      call('attach', { submit, file: a.file, hash: a.info.hash, selection: a.selection, approved: true, ...param })
+    await refused(() => attach({ selection: undefined }), '파일 선택 누락')
+    await refused(() => attach({ selection: b.selection }), '다른 파일 선택 정보 차단')
     await refused(() => attach({ approved: false }), '연결 승인 누락')
     await refused(() => attach({ file: b.file }), '다른 파일과 이전 해시 조합 차단')
     await refused(() => attach({ file: '../' + a.file }), '작품 폴더 이탈 차단')

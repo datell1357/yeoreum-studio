@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   BookOpen,
+  Clapperboard,
   Check,
   ChevronRight,
   FilePenLine,
@@ -26,6 +27,7 @@ import {
   type Project,
 } from './model'
 import { useStudio } from './workbench'
+import { useSession } from './production/session'
 import { Busy, IconButton } from './ui'
 
 export function documentSeed(name: string) {
@@ -111,6 +113,7 @@ export default function Editor({ line }: { line?: number }) {
     inspect,
     changeTab,
   } = useStudio()
+  const production = useSession()
   const editor = useRef<HTMLTextAreaElement>(null)
   const [caret, setCaret] = useState(1)
   useEffect(() => {
@@ -161,6 +164,17 @@ export default function Editor({ line }: { line?: number }) {
               <LockKeyhole size={14} />
               읽기 전용
             </span>
+          )}
+          {work && !doc.compare && (
+            <button
+              className={changed ? 'btn' : 'btn primary'}
+              id="script-start"
+              disabled={saving || checking || !!doc.external}
+              onClick={() => production.setModal('script')}
+            >
+              <Clapperboard size={16} />
+              대본으로 시작
+            </button>
           )}
           {work && (
             <IconButton label="창작 이력" onClick={() => modal({ kind: 'history' })}>

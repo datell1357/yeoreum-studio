@@ -105,7 +105,7 @@ pub fn audit(
         "script_saved" | "project_created" => (1, "human"),
         "gate_checked" => (payload["step"].as_i64().unwrap_or(1), "system_gate"),
         "sheet_approved" => (2, "human"),
-        "previs_staged" => (3, "human"),
+        "previs_staged" | "rough_cut_saved" => (3, "human"),
         "prompt_versioned" | "take_generated" => (4, "agent_assisted"),
         "take_reviewed" | "take_locked" | "feedback_approved" => (5, "human"),
         "timeline_edited"

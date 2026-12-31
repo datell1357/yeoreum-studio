@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Lock,
@@ -30,11 +30,17 @@ import { Group } from './controls'
 import { useBranch, canPromote } from './BoardTakes'
 import { ReviewPlayer, type Controller } from './ReviewPlayer'
 import { ReviewChanges, type Selection } from './ReviewChanges'
+import { ContinuityDialog } from './ContinuityDialog'
 import { firstUsable, savedRange, tailRequest, usage, type Choice, type ReviewProof } from './ReviewRange'
 import { FeedbackDialog, ImportTake } from './ReviewActions'
 import './review.css'
 
-function Inspection({ subject, changed }: { subject: Subject; changed: () => void }) {
+function Inspection({ subject, changed, controller, inspected }: {
+  subject: Subject
+  changed: () => void
+  controller: RefObject<Controller | null>
+  inspected: (takeId: string) => void
+}) {
   const { take, version } = subject
   const { active, notice, modal, update, state } = useStudio()
   const { query, setVersions, reviewDock, job, busy, versions, reviewDrafts } = useSession()
@@ -52,7 +58,6 @@ function Inspection({ subject, changed }: { subject: Subject; changed: () => voi
   const [status, judge] = useState<Take['status']>(initial?.status ?? take.status)
   const [choice, choose] = useState<Choice | null>(null)
   const [endReceipt, confirmEnd] = useState<string | null>(null)
-  const controller = useRef<Controller>(null)
   const [selection, selectRegion] = useState<Selection | null>(null)
   const locked = take.locked
   const hasTail = !!meta && meta.right > meta.count
@@ -87,6 +92,7 @@ function Inspection({ subject, changed }: { subject: Subject; changed: () => voi
     (status === 'passed' ? canPass && (!hasTail || !!tail) : !!scores.notes.length)
   useEffect(() => {
     let mounted = true
+    inspected('')
     ready(null)
     choose(null)
     confirmEnd(null)
@@ -96,12 +102,18 @@ function Inspection({ subject, changed }: { subject: Subject; changed: () => voi
       if (mounted)
         takeQuery<ReviewProof>(query, 'inspect', { id: take.id, refresh: attempt > 0 && !locked })
           .then((result) => {
-            if (mounted) ready(result)
+            if (mounted) {
+              ready(result)
+              inspected(take.id)
+            }
           })
           .catch((e) => {
             if (!mounted) return
             if (String(e).includes('진행 중인 추출 또는 생성')) timer = window.setTimeout(inspect, 500)
-            else fail(String(e))
+            else {
+              fail(String(e))
+              inspected(take.id)
+            }
           })
     }
     timer = window.setTimeout(inspect, 60)
@@ -109,7 +121,7 @@ function Inspection({ subject, changed }: { subject: Subject; changed: () => voi
       mounted = false
       clearTimeout(timer)
     }
-  }, [take.id, query, attempt])
+  }, [take.id, query, attempt, inspected])
   function record() {
     if (!valid || !meta) return
     controller.current?.pause()
@@ -511,7 +523,10 @@ function Inspection({ subject, changed }: { subject: Subject; changed: () => voi
 }
 export default function Review() {
   const { query, takeId, selectTake, versions, busy, job, move, reviewDock } = useSession()
-  const { fail } = useStudio()
+  const { fail, active } = useStudio()
+  const controller = useRef<Controller>(null)
+  const [continuity, compare] = useState(false)
+  const [inspectedId, inspected] = useState('')
   const [files, show] = useState<string[] | null>(null),
     [queue, list] = useState<Feedback[]>([]),
     [open, dialog] = useState(false)
@@ -519,6 +534,8 @@ export default function Review() {
     .flatMap((version) => version.results.map((take) => ({ version, take })))
     .sort((a, b) => b.take.code.localeCompare(a.take.code, undefined, { numeric: true }))
   const subject = subjects.find((s) => s.take.id === takeId) ?? subjects[0]
+  // The automatic inspection and pair inspection share a native extraction lock.
+  const preparing = !!subject && inspectedId !== subject.take.id
   const changed = () => void takeQuery<Feedback[]>(query, 'queue').then(list).catch(fail)
   useEffect(changed, [query])
   function incoming() {
@@ -545,6 +562,19 @@ export default function Review() {
         )}
         <span className="p-sub">{subjects.length}개</span>
         <div className="p-end" />
+        <button
+          className="btn"
+          data-continuity="open"
+          aria-busy={preparing}
+          title={preparing ? '현재 테이크의 프레임을 확인한 후 열 수 있습니다.' : undefined}
+          disabled={!!busy || preparing}
+          onClick={() => {
+            controller.current?.pause()
+            compare(true)
+          }}
+        >
+          씬 사이 검수
+        </button>
         <button className="btn" onClick={incoming} disabled={!versions.length || !!busy}>
           <FilePlus2 />
           파일 등록
@@ -561,6 +591,8 @@ export default function Review() {
       {subject ? (
         <Inspection
           subject={subject}
+          inspected={inspected}
+          controller={controller}
           key={[subject.version.id, subject.take.id, subject.take.hash].join('/')}
           changed={changed}
         />
@@ -586,6 +618,9 @@ export default function Review() {
               reviewDock
             )}
         </>
+      )}
+      {continuity && (
+        <ContinuityDialog key={active?.id} current={subject?.take.id ?? ''} close={() => compare(false)} />
       )}
       {files && <ImportTake files={files} close={() => show(null)} />}
       {open && <FeedbackDialog list={queue} change={list} close={() => dialog(false)} />}

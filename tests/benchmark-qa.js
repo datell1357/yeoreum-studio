@@ -64,6 +64,18 @@ window.benchmarkTest = async function ({
   }
   const caption = (lang, start, end, text) => ({ lang, start, end, text })
   const base = () => edit([baseClip(first, 12, 56), baseClip(second, 0, 72), baseClip(third, 0, 48)])
+  if (task === 'real') {
+    const board = await boardOnly()
+    const source = await approved('외부 생성 원본.mp4', 97, 96)
+    const t = edit([baseClip(source, 0, 96)])
+    t.cues = [caption('ko', 12, 84, '오후의 작업실')]
+    await writeMovie(board, 'before', t, 96)
+    t.cues[0].text = '늦은 오후, 작업실'
+    await writeMovie(board, 'after', t, 96)
+    assert(trace.before.hash !== trace.after.hash, '수정 전후 별도 영상')
+    assert((await load()).doc.value.timeline.cues[0].text === t.cues[0].text, '새 자막 저장')
+    return
+  }
   if (task === 'pair') {
     const want = base()
     want.cues = [caption('ko', 60, 80, '한 구절만')]

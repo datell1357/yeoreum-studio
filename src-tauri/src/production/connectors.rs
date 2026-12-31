@@ -68,6 +68,10 @@ pub enum Request {
         remote: String,
     },
     Jobs,
+    Ledger,
+    VerifyReceipt {
+        submit: String,
+    },
     Candidates {
         submit: String,
         #[serde(default)]
@@ -77,12 +81,15 @@ pub enum Request {
         submit: String,
         file: String,
         hash: String,
+        selection: Option<String>,
         approved: bool,
     },
     Prepare {
         rev: i64,
         version: String,
         remote: String,
+        login: Option<String>,
+        existing: Option<String>,
         approved: bool,
         #[serde(default)]
         exceptions: Vec<Exception>,
@@ -129,7 +136,7 @@ pub enum Request {
 #[cfg(feature = "app-qa")]
 impl Request {
     pub fn allowed_in_qa(&self) -> bool {
-        if matches!(self, Self::Jobs) {
+        if matches!(self, Self::Jobs | Self::Ledger | Self::VerifyReceipt { .. }) {
             return true;
         }
         if let Self::Prepare { remote, .. } | Self::Quote { remote, .. } = self {
@@ -182,7 +189,12 @@ pub(super) fn target_version(
     {
         return Err("현재 촬영값과 원문을 검사한 뒤 같은 대상으로 새 버전을 발행하세요.".into());
     }
-    versions::snapshot(db, w, project, version)?;
+    let published = versions::snapshot(db, w, project, version)?;
+    if platform == "dreamina"
+        && dreamina::source(version, &published)? != dreamina::source(version, s)?
+    {
+        return Err(CHANGED.into());
+    }
     draft::approved(db, &w.profile, s)?;
     model::verify(&w.profile, w.project(project)?, s)?;
     Ok(scene)
@@ -233,6 +245,8 @@ impl Backend {
                 rev,
                 version,
                 remote,
+                login,
+                existing,
                 approved,
                 exceptions,
             } => dreamina::prepare::create(
@@ -243,12 +257,17 @@ impl Backend {
                     rev,
                     version,
                     remote,
+                    login,
+                    existing,
                     approved,
                     exceptions,
                 },
             ),
-            Jobs => self.production_scope(Some(profile), project, |db, _| {
-                dreamina::receipts::jobs(db, project)
+            Jobs | Ledger => self.production_scope(Some(profile), project, |db, _| {
+                dreamina::ledger::list(db, project, matches!(request, Ledger))
+            }),
+            VerifyReceipt { submit } => self.production_scope(Some(profile), project, |db, w| {
+                dreamina::ledger::verify_received(db, w, project, &submit)
             }),
             Candidates { submit, offset } => {
                 dreamina::receipts::candidates(self, app, &p, project, &submit, offset)
@@ -257,10 +276,20 @@ impl Backend {
                 submit,
                 file,
                 hash,
+                selection,
                 approved,
             } => {
                 require_approval(approved)?;
-                dreamina::receipts::attach(self, app, &p, project, &submit, &file, &hash)
+                dreamina::receipts::attach(
+                    self,
+                    app,
+                    &p,
+                    project,
+                    &submit,
+                    &file,
+                    &hash,
+                    selection.as_deref(),
+                )
             }
             Status { target } => match target.as_str() {
                 "local" => comfy::status(),
@@ -423,8 +452,11 @@ impl Backend {
                     target_version(db, w, project, rev, &version, "dreamina")
                 })?;
                 let q = dreamina::quote(&p, &scene, &version, &remote, &node)?;
+                self.production_scope(Some(profile), project, |db, _| {
+                    dreamina::ledger::check_draft(db, project, &version, &remote, &node, &q.scope)
+                })?;
                 Ok(
-                    json!({"quote":q.hash,"ceiling":q.credits,"unit":"크레딧","item":node,"count":1,"video":q.video,"model":scene.shot["model"]}),
+                    json!({"quote":q.hash,"ceiling":q.credits,"unit":"크레딧","item":node,"count":1,"video":q.video,"model":scene.shot["model"],"authScope":dreamina::label(&q.scope),"draftVersion":q.draft}),
                 )
             }
             Produce {

@@ -473,6 +473,7 @@
     if (scenario === 'updates' || scenario === 'updatenew')
       await window.updateTest({ scenario, trace, $, all, call, assert, until, click, el, size, write, snap, wait, finishTransitions, close })
     else if (['create', 'reopen', 'linked'].includes(scenario)) await { create, reopen, linked }[scenario]()
+    else if (scenario.startsWith('studio')) await window.studioFlow({scenario,trace,$,all,button,click,el,key,snap,size,wait,readyDoc,write,geometry,assert,until,rect,esc,call})
     else if(scenario.startsWith('edit'))await window.timelineTest({scenario,trace,$,all,button,click,el,key,snap,size,wait,readyDoc,write,geometry,assert,until,rect,esc})
     else if (
       scenario.startsWith('s6') || ['bridge', 'review', 'reviewrestart', 'modes', 'disarmed', 'orders', 'recheck'].includes(scenario)

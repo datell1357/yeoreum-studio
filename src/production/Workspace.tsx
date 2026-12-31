@@ -27,6 +27,7 @@ import { RevisionReview } from './ReviewActions'
 import { Tools } from './Tools'
 import './workspace.css'
 
+const DirectionOrders = lazy(() => import('./DirectionOrders'))
 const Assembly = lazy(() => import('./Assembly'))
 const Review = lazy(() => import('./Review'))
 const Direct = lazy(() => import('./Direct'))
@@ -160,6 +161,12 @@ function ProductionBar() {
         </div>
       )}
       <div className="p-end" />
+      <Suspense fallback={null}><DirectionOrders /></Suspense>
+      {phase === 3 && (
+        <button className="btn" id="block-movie" disabled={!!busy} onClick={() => setModal('script')}>
+          블록 시안
+        </button>
+      )}
       {backupFailed && (
         <button
           className="p-warn"

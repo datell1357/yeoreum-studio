@@ -1,5 +1,6 @@
 //! Independent of the verdict, lock and approved edit range.
 use super::*;
+use review::continuity;
 use serde::Serialize;
 #[path = "review_change_detection.rs"]
 mod detection;
@@ -14,6 +15,10 @@ const STALE_RESULT: &str = "변화 검사 결과가 바뀌었습니다. 다시 �
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Continuity {
+        pair: Box<[continuity::Endpoint; 2]>,
+        action: Box<continuity::Action>,
+    },
     Load {
         id: String,
         proof: String,
@@ -258,6 +263,11 @@ impl Backend {
         request: Request,
     ) -> Res<Value> {
         let (id, proof) = match &request {
+            Request::Continuity { pair, action } => {
+                return self.production_scope(Some(profile), project, |db, w| {
+                    continuity::compare(db, w, project, pair, action)
+                })
+            }
             Request::Load { id, proof }
             | Request::Scan { id, proof, .. }
             | Request::Mark { id, proof, .. } => (id, proof),
@@ -266,6 +276,7 @@ impl Backend {
         let key = format!("changes/v1/{id}/{proof}");
         let open = |db: &Connection, w: &Workspace| review::change_strip(db, w, project, id, proof);
         match &request {
+            Request::Continuity { .. } => unreachable!(),
             Request::Load { .. } => self.production_scope(Some(profile), project, |db, w| {
                 open(db, w)?;
                 load(db, project, &key)
