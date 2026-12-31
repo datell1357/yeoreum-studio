@@ -11,7 +11,8 @@ const safe = (rel) => {
   assert.equal(realpathSync(rel).normalize('NFC'), resolve(rel).normalize('NFC'))
   return resolve(rel)
 }
-const qa = safe('_검수/' + version.split('.')[1] + '단계')
+const [, stage, patch] = version.split('.')
+const qa = safe('_검수/' + (patch === '0' ? stage + '단계' : '업데이트_' + version))
 const app = safe('_작업/로컬빌드/' + version + '/여름스튜디오.app')
 const restored = safe(join(qa, '압축본검사/여름스튜디오.app'))
 const result = verifyBundle(app, version)

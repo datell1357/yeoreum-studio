@@ -14,6 +14,7 @@ mod production;
 #[cfg(feature = "app-qa")]
 mod qa;
 mod quick_chat;
+mod release;
 mod rule_gate;
 mod storage;
 mod studio;
@@ -43,6 +44,7 @@ fn main() {
         builder = builder.activate_ignoring_other_apps(false);
     }
     let app = builder
+        .manage(release::Updates::default())
         .register_asynchronous_uri_scheme_protocol("studio-video", production::timeline::protocol)
         .setup(|app| {
             if cfg!(feature = "app-qa") || self_check() {
@@ -117,7 +119,9 @@ fn main() {
         commands::studio,
         dictation::dictation_start,
         dictation::dictation_control,
-        quick_chat::quick_chat
+        quick_chat::quick_chat,
+        release::check_update,
+        release::open_update
     ]);
     #[cfg(feature = "app-qa")]
     let app = app
@@ -127,6 +131,8 @@ fn main() {
             dictation::dictation_start,
             dictation::dictation_control,
             quick_chat::quick_chat,
+            release::check_update,
+            release::open_update,
             qa::verify
         ]);
     let mut context = tauri::generate_context!();

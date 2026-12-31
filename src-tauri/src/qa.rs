@@ -36,6 +36,40 @@ pub fn live_canvas() -> Option<String> {
     let id = env::var("STUDIO_QA_CANVAS").ok()?;
     uuid::Uuid::parse_str(&id).ok().map(|v| v.to_string())
 }
+// Isolated update scenarios exercise the production release parser without opening a browser.
+static LOOKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static REQUESTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn release_fixture() -> Result<String, u16> {
+    let turn = LOOKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let version = match (case().as_str(), turn) {
+        ("updates", 0 | 1) => env!("CARGO_PKG_VERSION").to_owned(),
+        ("updates", 2) => return Err(404),
+        ("updates", 3) | ("updatenew", 1..) => return Err(503),
+        ("updates" | "updatenew", _) => format!(
+            "{}.{}.0",
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            env!("CARGO_PKG_VERSION_MINOR").parse::<u64>().unwrap() + 1
+        ),
+        _ => return Err(404),
+    };
+    let name = format!("여름스튜디오-{version}-macOS-arm64.zip");
+    let encoded =
+        format!("%EC%97%AC%EB%A6%84%EC%8A%A4%ED%8A%9C%EB%94%94%EC%98%A4-{version}-macOS-arm64.zip");
+    Ok(json!({
+        "tag_name":format!("v{version}"), "draft":false, "prerelease":false,
+        "assets":[{"name":name, "state":"uploaded","size":10485760,
+        "browser_download_url":format!("https://github.com/datell1357/yeoreum-studio-releases/releases/download/v{version}/{encoded}")}]
+    }).to_string())
+}
+pub fn record_update(url: &str) -> Res<()> {
+    if !matches!(case().as_str(), "updates" | "updatenew") {
+        return Err("업데이트 시험 전용입니다.".into());
+    }
+    REQUESTS.lock().map_err(msg)?.push(url.to_owned());
+    Ok(())
+}
+
 fn case() -> String {
     env::var("STUDIO_QA_CASE").unwrap_or_default()
 }
@@ -55,6 +89,8 @@ pub fn folder() -> io::Result<PathBuf> {
         || !matches!(
             case().as_str(),
             "create"
+                | "updates"
+                | "updatenew"
                 | "reopen"
                 | "linked"
                 | "stage"
@@ -263,7 +299,10 @@ pub fn folder() -> io::Result<PathBuf> {
 pub fn prepare(backend: &Backend) -> Res<()> {
     let s = backend.lock()?;
     let profile = crate::workspace_sync::by_id(&s.db, None)?;
-    if !matches!(case().as_str(), "create" | "linked") {
+    if !matches!(
+        case().as_str(),
+        "create" | "linked" | "updates" | "updatenew"
+    ) {
         let p = profile.ok_or("저장한 테스트 작업 공간이 없습니다.")?;
         let root = folder().map_err(msg)?.canonicalize().map_err(msg)?;
         if [&p.works_root, &p.assets_root, &p.wiki_root]
@@ -320,7 +359,7 @@ pub fn page(web: &Webview<tauri::Wry>, event: &PageLoadPayload<'_>) {
         handle.exit(2);
     });
     let script = format!(
-        "window.__studioCase={};\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "window.__studioCase={};\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
         json!(case()),
         include_str!("../../tests/generation-qa.js"),
         include_str!("../../tests/production-qa.js"),
@@ -337,6 +376,7 @@ pub fn page(web: &Webview<tauri::Wry>, event: &PageLoadPayload<'_>) {
         include_str!("../../tests/restore-qa.js"),
         include_str!("../../tests/record-qa.js"),
         include_str!("../../tests/timeline-qa.js"),
+        include_str!("../../tests/update-qa.js"),
         include_str!("../../tests/desktop-qa.js")
     );
     if let Err(e) = web.eval(script) {
@@ -357,6 +397,13 @@ pub async fn verify(window: WebviewWindow, op: String, value: Value) -> Res<Valu
         return Err("검증 창이 아닙니다.".into());
     }
     match op.as_str() {
+        "release_log" if matches!(case().as_str(), "updates" | "updatenew") => {
+            return Ok(json!({
+                "current": env!("CARGO_PKG_VERSION"),
+                "checks": LOOKS.load(std::sync::atomic::Ordering::SeqCst),
+                "urls": &*REQUESTS.lock().map_err(msg)?
+            }))
+        }
         "pair" if case() == "bridge" => {
             use std::io::Write;
             use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};

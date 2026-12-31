@@ -6,11 +6,13 @@ import { Busy } from './ui'
 import Welcome from './Welcome'
 import './base.css'
 import Studio from './Studio'
+import { watchUpdates } from './UpdateButton'
 
 document.documentElement.classList.add('m-enter')
 setTimeout(() => document.documentElement.classList.add('m-enter-done'), 700)
 
 function App() {
+  useEffect(watchUpdates, [])
   const [state, setState] = useState<Boot | null>(native ? null : { profile: null, profiles: [] })
   useEffect(() => {
     if (native)

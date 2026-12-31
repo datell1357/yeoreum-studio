@@ -45,6 +45,7 @@ import Editor from './Editor'
 import Inspector from './Inspector'
 import Library from './Library'
 import Sidebar from './Sidebar'
+import UpdateButton from './UpdateButton'
 import './studio.css'
 import { ProductionContext, useProductionState, type Phase } from './production/session'
 import { ProductionMain, ProductionDock } from './production/Workspace'
@@ -153,6 +154,7 @@ function Topbar({
         <IconButton label="설정 ⌘," onClick={settings}>
           <Settings />
         </IconButton>
+        <UpdateButton />
         <IconButton label="작품 정보 전환 ⌘]" aria-pressed={info} onClick={toggleInfo}>
           <PanelRight />
         </IconButton>

@@ -54,6 +54,8 @@ export function verifyBundle(app, version, { stapled = false } = {}) {
     'STUDIO_QA_RUN',
     'STUDIO_QA_CANVAS',
     'benchmarkTest',
+    'window.updateTest',
+    'updatenew',
     'editionsTest',
     'changesTest',
     'alignmentTest',
