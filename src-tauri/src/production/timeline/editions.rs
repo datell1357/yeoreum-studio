@@ -150,18 +150,8 @@ impl Edition {
         let captions = self.files(&plan.root, &self.file)?;
         let source = resolve(&plan.root, &self.file)?;
         let folder = source.parent().ok_or(DENIED)?;
-        let mut buf = vec![0; 256 * 1024];
         for name in std::iter::once(MAIN).chain(captions.iter().map(String::as_str)) {
-            let mut input = knowledge::file(&resolve(folder, name)?)?;
-            let mut target = fs::File::create_new(out.join(name)).map_err(msg)?;
-            loop {
-                ctx.check()?;
-                let n = input.read(&mut buf).map_err(msg)?;
-                if n == 0 {
-                    break;
-                }
-                target.write_all(&buf[..n]).map_err(msg)?;
-            }
+            ctx.copy_file(&resolve(folder, name)?, &out.join(name))?;
         }
         Ok(captions)
     }

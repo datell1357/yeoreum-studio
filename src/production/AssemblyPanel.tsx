@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
@@ -33,6 +33,8 @@ import {
   playable,
   portableSize,
   readingOf,
+  retainPlan,
+  retainResult,
   runTimeline,
   trimRange,
   type Assembly,
@@ -41,6 +43,7 @@ import {
   type Patch,
   type Product,
   type Receipt,
+  type RetainMode,
   type Sound,
   type Source,
   type point,
@@ -361,15 +364,29 @@ function OutputRow({ id, receipt }: { id: Product; receipt: Receipt }) {
   )
 }
 
+const retainLabels = {
+  master: '인계 MP4 그대로 복사',
+  video: '화면 유지, 소리만 다시 출력',
+  render: '전체 렌더',
+}
+
+type DeliverProps = Pick<Props, 'assembly' | 'catalog' | 'change' | 'produce' | 'seek' | 'onDelivered'> & {
+  frame: number
+  plan: ReturnType<typeof retainPlan>
+  result?: { mode: RetainMode; rev: number }
+}
+
 function Deliver({
   assembly,
   catalog,
+  plan,
+  result,
   change,
   produce,
   frame,
   seek,
   onDelivered,
-}: Pick<Props, 'assembly' | 'catalog' | 'change' | 'produce' | 'seek' | 'onDelivered'> & { frame: number }) {
+}: DeliverProps) {
   const { query, job, delivery, setDelivery, saveNow, dirty } = useSession()
   const { modal, notice } = useStudio()
   const { final, preview, verify, listen, exchange, portable, evidence } = delivery
@@ -426,10 +443,22 @@ function Deliver({
         <p>
           H.264 · AAC · MP4와 언어별 SRT를 저장합니다.{restricted ? ' 이 모델은 480p 초안만 지원합니다.' : ''}
         </p>
+        {plan && (
+          <p role="status" data-retain-plan={plan.mode}>
+            <strong>현재 예상 · {retainLabels[plan.mode]}</strong>
+            <br />
+            {plan.reason}
+          </p>
+        )}
         <button className="btn primary" data-produce="final" onClick={() => produce('final')}>
           <Download size={15} />
           최종 영상 렌더
         </button>
+        {result && (
+          <p role="status" className="p-ok" data-retain-result={result.mode}>
+            마지막 출력 · {result.rev}판 · {retainLabels[result.mode]}
+          </p>
+        )}
         <Changes frame={frame} seek={seek} />
         <RestoreEdit frame={frame} seek={seek} />
         <Editions frame={frame} seek={seek} onDelivered={onDelivered} />
@@ -550,7 +579,18 @@ function Deliver({
 
 export function AssemblyPanel(props: Props) {
   const { panel, setPanel, hit, source, catalog, assembly, change, move, replace, seek } = props
-  const { busy, move: go } = useSession()
+  const { busy, move: go, query, delivery, dirty } = useSession()
+  const { final } = delivery
+  const plan = useMemo(() => retainPlan(assembly, catalog.list), [assembly, catalog.list])
+  const mode = retainResult(final, !!plan)
+  // 미저장 편집 중에는 세션이 현재판의 영수증을 숨긴다. 직전 판의 표시만 보존한다.
+  const [last, setLast] = useState<{ query: typeof query; mode: RetainMode; rev: number }>()
+  useEffect(() => {
+    if (!final && dirty) return
+    setLast(final && mode ? { query, mode, rev: final.rev } : undefined)
+  }, [query, final, mode, dirty])
+  const previous = !final && dirty && plan && last?.query === query ? last : undefined
+  const result = final && mode ? { mode, rev: final.rev } : previous
   const clip = hit?.clip
   const scroll = useRef<HTMLDivElement>(null)
   const [startHere, setStartHere] = useState(false)
@@ -591,7 +631,7 @@ export function AssemblyPanel(props: Props) {
               </button>
             </Group>
           ) : panel === '출력' ? (
-            <Deliver {...props} frame={hit.frame} />
+            <Deliver {...props} frame={hit.frame} plan={plan} result={result} />
           ) : (
             <>
               <Group

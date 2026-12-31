@@ -218,21 +218,7 @@ pub(super) fn join(
         "-i",
     ])
     .arg(&list);
-    audio_input(&mut cmd, wav);
-    cmd.args([
-        "-map",
-        "0:v:0",
-        "-map",
-        "1:a:0",
-        "-map_metadata",
-        "-1",
-        "-c:v",
-        "copy",
-    ]);
-    audio_output(&mut cmd);
-    cmd.args(["-movflags", "+faststart", "-f", "mp4"])
-        .arg(result);
-    ctx.execute(&mut cmd, ENCODE)?;
+    mux_audio(ctx, cmd, wav, result)?;
     Ok(playlist.files.len())
 }
 

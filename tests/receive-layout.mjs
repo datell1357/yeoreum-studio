@@ -2,20 +2,25 @@ import { DatabaseSync } from 'node:sqlite'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { homedir } from 'node:os'
+
 import { join } from 'node:path'
 
-const dest = '_검수/16단계/정렬검증/'
-const guard = join(homedir(), 'project/00_위키/scripts/workspace_guard.py')
+const stage = process.argv[2] ?? '16'
+assert(['16','17'].includes(stage))
+const qa = '_검수/'+stage+'단계/'
+const dest = qa+'정렬검증/'
+const prefix = '앱-P3-s'+stage
+assert(process.env.STUDIO_WIKI_TEST, '정렬 검사 도구가 있는 STUDIO_WIKI_TEST 경로가 필요합니다.')
+const guard = join(process.env.STUDIO_WIKI_TEST,'scripts/workspace_guard.py')
 mkdirSync(dest, {recursive:true})
 let count=0, nodeCount=0, edgeCount=0
-const work = new Set(readFileSync('_검수/16단계/실행이력.jsonl','utf8').trim().split('\n').map(s=>'앱-'+JSON.parse(s).run))
+const work = new Set(readFileSync(qa+'실행이력.jsonl','utf8').trim().split('\n').map(s=>'앱-'+JSON.parse(s).run))
 for (const dir of work) {
-  assert(/^앱-P3-s16[a-z0-9]+$/.test(dir))
+  assert(dir.startsWith(prefix) && /^[a-z0-9]+$/.test(dir.slice(prefix.length)))
   const db = new DatabaseSync('_검수/'+dir+'/studio.sqlite',{readOnly:true})
   const rows = db.prepare("select graph_json from canvas_boards").all()
   db.close()
-  assert.equal(rows.length,/first01|fresh01/.test(dir)?2:1)
+  assert.equal(rows.length,stage==='16' && /first01|fresh01/.test(dir)?2:1)
   for(const row of rows) {
     count++
     const {nodes,edges} = JSON.parse(row.graph_json)
@@ -46,7 +51,7 @@ for (const dir of work) {
       return {source,target}
     })
     assert.equal(used.size,nodes.length)
-    const name = dir.normalize().slice('앱-P3-s16'.length)+(fresh?'-new':'')
+    const name = dir.normalize().slice(prefix.length)+(fresh?'-new':'')
     const path = dest+name+'.json'
     writeFileSync(path,JSON.stringify({nodes,edges:links},null,2)+'\n')
     const output = execFileSync('python3',['-B','-S',guard,'--check-canvas-layout',path])

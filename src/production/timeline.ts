@@ -84,7 +84,9 @@ export type Movie = Receipt & {
   videoSec: number
   audioSec: number
   origin?: { id: number; rev: number; hash: string }
+  retained?: { mode: 'master' | 'video'; source: string; sha256: string; archive: string }
 }
+export type RetainMode = NonNullable<Movie['retained']>['mode'] | 'render'
 export type Comparison = Receipt & {
   script: string
   transcript: string
@@ -130,6 +132,54 @@ export type Product = keyof typeof actions
 export const languages = ['한국어', '영어', '일본어'] as const
 export const runTimeline = <T>(query: Query, kind: string, params: object = {}) =>
   query<T>({ op: 'timeline', request: { kind, ...params } })
+
+export function retainPlan(edit: Assembly, sources: Source[]): { mode: RetainMode; reason: string } | undefined {
+  const { clips, overlays, size, aspect } = edit
+  if (!clips.length) return
+  const used = new Set(clips.map((c) => c.take))
+  for (const layer of overlays ?? []) used.add(layer.take)
+  const source = sources.find((s) => s.camera && s.received && used.has(s.id))
+  if (!source) return
+
+  const render = (reason: string) => ({ mode: 'render' as const, reason })
+  if (edit.burn) return render('자막 입히기가 켜져 있습니다.')
+  if (overlays?.length) return render('겹침 영상이 있습니다.')
+  if (used.size > 1) return render('인계 영상 외에 다른 원본도 사용합니다.')
+  if (source.first !== 0) return render('인계 영상의 일부 구간만 확인했습니다.')
+
+  // 최종 출력은 긴 변을 가장 가까운 짝수 픽셀로 맞춘다.
+  const long = Math.round((size * 8) / 9) * 2
+  const width = aspect === '16:9' ? long : size
+  const height = aspect === '9:16' ? long : size
+  if (source.width !== width || source.height !== height)
+    return render('출력 크기나 화면비가 인계 영상과 다릅니다.')
+
+  let end = 0
+  let audio = ''
+  for (const [i, c] of clips.entries()) {
+    if (c.start !== end || !Number.isInteger(c.end) || c.end <= c.start)
+      return render(`${i + 1}번 컷이 원본 순서대로 이어지지 않습니다.`)
+    if (c.motion?.length) return render(`${i + 1}번 컷에 화면 키프레임이 있습니다.`)
+    if (c.fadeIn || c.fadeOut) return render(`${i + 1}번 컷에 화면 페이드가 있습니다.`)
+    if (!audio) {
+      const cut = `${i + 1}번 컷`
+      if (c.volume !== 100) audio = cut + '의 원음 크기를 바꿨습니다.'
+      else if (c.sound) audio = cut + '에 소리를 추가했습니다.'
+      else if (c.patches.length) audio = cut + '의 음성을 일부 교체했습니다.'
+      else if (c.audioIn || c.audioOut) audio = cut + '에 음향 페이드가 있습니다.'
+    }
+    end = c.end
+  }
+  if (end !== source.frames) return render('마지막 컷의 끝이 인계 영상과 다릅니다.')
+
+  if (audio) return { mode: 'video', reason: audio }
+  return { mode: 'master', reason: '전체 구간을 순서대로 쓰고 원음도 유지합니다.' }
+}
+
+export function retainResult(final: Movie | undefined, hasReceived: boolean): RetainMode | undefined {
+  if (!final || final.origin) return
+  return final.retained?.mode ?? (hasReceived ? 'render' : undefined)
+}
 
 export const emptyAssembly = (aspect: Aspect): Assembly => ({ aspect, size: 480, burn: true, clips: [] })
 export const playable = (source: Source) => source.frames > source.first

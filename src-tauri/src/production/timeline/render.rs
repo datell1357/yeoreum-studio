@@ -41,6 +41,20 @@ impl Job<'_> {
         }
         Ok(())
     }
+    pub(super) fn copy_file(&self, from: &Path, to: &Path) -> Res<()> {
+        let mut input = knowledge::file(from)?;
+        let mut left = input.metadata().map_err(msg)?.len();
+        let mut target = fs::File::create_new(to).map_err(msg)?;
+        let mut buf = vec![0; 256 * 1024];
+        while left != 0 {
+            self.check()?;
+            let len = left.min(buf.len() as u64) as usize;
+            input.read_exact(&mut buf[..len]).map_err(msg)?;
+            target.write_all(&buf[..len]).map_err(msg)?;
+            left -= len as u64;
+        }
+        self.check()
+    }
     pub fn encoder(&self) -> Res<Command> {
         self.check()?;
         let mut cmd = previs::command(self.app, "ffmpeg", self.dir)?;
@@ -382,6 +396,34 @@ fn encode(
     }
     cmd.args(["-f", "mp4"]).arg(result);
     ctx.execute(&mut cmd, ENCODE)
+}
+
+// Both the part playlist and an unchanged master already contain the exact
+// video track. Supply a new PCM mix without another generation of H.264.
+fn mux_audio(ctx: &Job, mut cmd: Command, wav: &Path, result: &Path) -> Res<()> {
+    audio_input(&mut cmd, wav);
+    cmd.args([
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+        "-map_metadata",
+        "-1",
+        "-map_chapters",
+        "-1",
+        "-c:v",
+        "copy",
+    ]);
+    audio_output(&mut cmd);
+    cmd.args(["-movflags", "+faststart", "-f", "mp4"])
+        .arg(result);
+    ctx.execute(&mut cmd, ENCODE)
+}
+
+pub(super) fn with_new_audio(ctx: &Job, master: &Path, wav: &Path, result: &Path) -> Res<()> {
+    let mut cmd = ctx.encoder()?;
+    movie_input(&mut cmd, master);
+    mux_audio(ctx, cmd, wav, result)
 }
 
 pub(super) fn movie(

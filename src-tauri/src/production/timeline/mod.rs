@@ -21,6 +21,7 @@ mod relink;
 mod render;
 mod restore;
 mod restore_parts;
+mod retained;
 mod scan;
 mod voice;
 use plan::Plan;
@@ -780,6 +781,11 @@ impl Backend {
         };
         let mut gaps = vec![];
         let mut subs = vec![];
+        let retained = if action == Product::Final && original.is_none() {
+            retained::select(&plan)
+        } else {
+            None
+        };
         let mut info = match action {
             Product::Final if original.is_some() => {
                 let source = original.as_ref().ok_or(CHANGED)?;
@@ -789,6 +795,16 @@ impl Backend {
                 let mut info = render::inspect(&ctx, &plan, false, &movie)?;
                 gaps = audio::movie_silence(&ctx, &movie, plan.edit.frames())?;
                 info["origin"] = source.origin();
+                info
+            }
+            Product::Final if retained.is_some() => {
+                subs = render::subtitles(&plan, &out)?;
+                let (info, silence) =
+                    retained
+                        .as_ref()
+                        .ok_or(CHANGED)?
+                        .export(&ctx, &plan, &out.join(filename))?;
+                gaps = silence;
                 info
             }
             Product::Preview | Product::Final | Product::Exchange => {
@@ -912,6 +928,14 @@ impl Backend {
                 source.confirm(&tx,project,&current,&out)?;
                 event_info["origin"]=source.origin();
                 "선택한 출력본 그대로 납품".into()
+            } else if let Some(choice) = &retained {
+                choice.confirm(&current, &out, &info, &subs)?;
+                event_info["retained"] = info["retained"].clone();
+                if info["retained"]["mode"] == "master" {
+                    "인계 영상과 소리를 그대로 저장".into()
+                } else {
+                    "인계 영상의 소리만 다시 출력".into()
+                }
             } else {
                 if file_hash(&out.join(filename))? != digest { return Err(CHANGED.into()) }
                 if action == Product::Verify && info["matched"] != true {
