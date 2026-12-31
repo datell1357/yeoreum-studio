@@ -16,6 +16,7 @@ pub mod previs;
 mod review;
 mod review_changes;
 mod review_scan;
+mod rough_cut;
 mod versions;
 use crate::{
     asset_watcher,
@@ -76,6 +77,14 @@ pub enum Task {
     },
     Begin {
         rev: i64,
+    },
+    BeginRough {
+        rev: i64,
+    },
+    LatestRough,
+    PlayRough {
+        digest: String,
+        frame: Option<u32>,
     },
     Frame {
         job: String,
@@ -369,7 +378,7 @@ impl Backend {
                 request: request @ localvideo::Request::List {},
             } => self.local_video(app, profile, project, request),
             Connect {
-                request: request @ connectors::Request::Jobs,
+                request: request @ (connectors::Request::Jobs | connectors::Request::Ledger),
             } => self.connect(app, profile, project, request),
             LocalVideo { request } => {
                 let _guard = self
@@ -406,7 +415,10 @@ impl Backend {
                     exceptions,
                     summary,
                 } => versions::publish(db, w, project, rev, exceptions, &summary),
-                Begin { rev } => self.begin_render(db, w, project, rev),
+                Begin { rev } => self.begin_render(db, w, project, rev, false),
+                BeginRough { rev } => self.begin_render(db, w, project, rev, true),
+                LatestRough => rough_cut::latest(db, project),
+                PlayRough { digest, frame } => rough_cut::play(db, w, project, &digest, frame),
                 Still { file, frame } => previs::artifact(db, w, project, &file, Some(frame)),
                 Reveal { file } => previs::artifact(db, w, project, &file, None),
                 _ => Err(DENIED.into()),

@@ -1,0 +1,156 @@
+.production-bar > .orders-open {
+  flex: none;
+  padding-inline: 8px;
+}
+.orders-main {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.orders-main:focus-visible {
+  outline-offset: -2px;
+}
+.orders-main > * {
+  flex: none;
+}
+.orders-work {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.orders-work strong {
+  min-width: 0;
+}
+.orders-work span,
+.orders-input p,
+.orders-footer span,
+.orders-comparison p,
+.orders-guide {
+  color: var(--muted);
+  font-size: 13px;
+}
+.orders-work span {
+  flex: none;
+}
+.orders-input,
+.orders-examples,
+.orders-comparison,
+.orders-notes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.orders-input label,
+.orders-main h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.orders-input textarea {
+  padding: 8px 16px;
+  min-height: 88px;
+  max-height: 24dvh;
+  line-height: 1.6;
+}
+.orders-examples button {
+  min-height: 40px;
+  padding: 8px 16px;
+  text-align: left;
+  justify-content: flex-start;
+  white-space: normal;
+  line-height: 1.5;
+  color: var(--soft);
+  background: var(--well);
+  border: 1px solid var(--line);
+}
+.orders-examples button:hover:not(:disabled) {
+  border-color: var(--stroke);
+  background: var(--raised);
+  color: var(--ink);
+}
+.orders-guide summary {
+  cursor: pointer;
+  color: var(--soft);
+  padding-block: 8px;
+}
+.orders-guide summary:hover {
+  color: var(--ink);
+}
+.orders-guide p + p {
+  margin-top: 8px;
+}
+.orders-comparison table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  user-select: text;
+  -webkit-user-select: text;
+  text-align: left;
+  font-size: 13px;
+}
+.orders-comparison th,
+.orders-comparison td {
+  padding: 8px;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  font-weight: 450;
+}
+.orders-comparison thead th {
+  position: sticky;
+  top: -24px;
+  background: var(--well);
+  color: var(--soft);
+}
+.orders-comparison thead th:first-child {
+  width: 36%;
+}
+.orders-comparison thead th:nth-child(2) {
+  width: 18%;
+}
+.orders-comparison td:nth-child(3) {
+  color: var(--soft);
+}
+.orders-comparison td:last-child,
+.orders-success {
+  color: #6ee7a8;
+  font-weight: 600;
+}
+.orders-notes {
+  margin-top: 8px;
+}
+.orders-footer {
+  flex-wrap: wrap;
+}
+.orders-footer > span {
+  margin-right: auto;
+}
+.orders-footer .btn {
+  min-height: 40px;
+  padding-inline: 16px;
+}
+.orders-footer .primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+@media (max-width: 560px) {
+  .orders-footer > span {
+    width: 100%;
+  }
+  .orders-work {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .orders-work strong {
+    max-width: 100%;
+  }
+  .orders-comparison thead th:first-child {
+    width: 28%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .orders-open,
+  .orders-main button,
+  .orders-footer button {
+    transition: none;
+  }
+}

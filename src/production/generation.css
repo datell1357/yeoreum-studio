@@ -1,3 +1,4 @@
+.generation-summary,
 .generation-order,
 .generation-files,
 .generation-files > div {
@@ -12,16 +13,16 @@
   align-items: baseline;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 8px;
 }
 .generation-order header span,
 .p-group p.quoted-cost {
   font-weight: 600;
   color: var(--action);
 }
-.generation-order + .generation-order,
+.generation-summary + .generation-order,
 .generation-files > div {
-  padding-top: 12px;
+  padding-top: 16px;
   border-top: 1px solid var(--line);
 }
 .generation-order pre {
@@ -31,4 +32,31 @@
 }
 .generation-order button {
   width: 100%;
+}
+.generation-summary label {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+.generation-summary select,
+.generation-order pre {
+  min-width: 0;
+  max-width: 100%;
+}
+.generation-summary select {
+  width: 100%;
+  text-overflow: ellipsis;
+}
+.generation-order pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.generation-summary,
+.generation-order {
+  font-variant-numeric: tabular-nums;
+}
+.generation-order button:focus-visible,
+.generation-summary select:focus-visible {
+  outline: 2px solid var(--action);
+  outline-offset: 2px;
 }

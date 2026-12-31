@@ -1,5 +1,6 @@
 """Read three actual interchange formats and test relocation without path rewriting."""
 import hashlib
+import os
 import json
 import re
 import sys
@@ -12,7 +13,8 @@ from functools import lru_cache
 import opentimelineio as otio
 
 ROOT = Path('_검수').resolve()
-OUT = ROOT / '7단계' / '인계'
+STAGE = '22' if os.environ.get('STUDIO_BENCH_VARIANT') == '22' else '7'
+OUT = ROOT / (STAGE + '단계') / '인계'
 OUT.mkdir(exist_ok=True)
 assert OUT.resolve() == OUT
 
@@ -50,7 +52,7 @@ def verify(name):
     assert re.fullmatch(r'(?:cut|talk|long)0[1-5]',name)
     kind = name[:-2]
     case, key = {'cut': ('reopen','mix'), 'talk':('talk','handoff'), 'long':('long','handoff')}[kind]
-    base = ROOT / ('앱-P3-s7'+name)
+    base = ROOT / ('앱-P3-s'+STAGE+name)
     assert base.resolve() == base
     log = json.loads((base / ('editbench'+case+'.json')).read_text())
     assert log['ok'] and log['background']

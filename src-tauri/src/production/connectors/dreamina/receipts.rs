@@ -5,7 +5,14 @@ const WAIT: &str = "접수 번호, 정산과 공식 영상 규격을 먼저 확�
 const FILE: &str = "원본이 바뀌었거나 이미 등록한 파일입니다. 후보를 다시 확인하세요.";
 
 pub(super) fn check_account(p: &WorkspaceProfile, data: &Value) -> Res<()> {
-    if !data["scope"].is_null() && data["scope"] != scoped_wallet(p)?.2 {
+    let scope = data["scope"]
+        .as_str()
+        .filter(|s| digest(s))
+        .ok_or(ACCOUNT)?;
+    same_account(scope, &scoped_wallet(p)?.2)
+}
+pub(super) fn same_account(scope: &str, current: &str) -> Res<()> {
+    if !digest(scope) || scope != current {
         return Err(ACCOUNT.into());
     }
     Ok(())
@@ -17,9 +24,20 @@ pub(super) fn unused(
     remote: &str,
     node: &str,
 ) -> Res<()> {
-    let used:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM docs WHERE project_id=? AND k LIKE 'dreamina/%' AND json_extract(v,'$.version')=? AND json_extract(v,'$.remote')=? AND json_extract(v,'$.node')=?)",params![project,version,remote,node],|r|r.get(0)).map_err(msg)?;
+    let used: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM docs WHERE project_id=? AND k GLOB 'dreamina/*'
+         AND json_extract(v,'$.version')=? AND (json_extract(v,'$.settled') IS NULL
+         OR (lower(json_extract(v,'$.remote'))=lower(?) AND json_extract(v,'$.node')=?)))",
+            params![project, version, remote, node],
+            |r| r.get(0),
+        )
+        .map_err(msg)?;
     if used {
-        return Err("이 판은 같은 노드로 이미 제출했습니다. 수령 목록을 확인하세요.".into());
+        return Err(
+            "이 판에 미정산 작업이 있거나 같은 노드로 이미 제출했습니다. 수령 목록을 확인하세요."
+                .into(),
+        );
     }
     Ok(())
 }
@@ -31,7 +49,7 @@ pub(super) fn state(raw: &str) -> &str {
         _ => "unknown",
     }
 }
-fn receipt(db: &Connection, project: &str, submit: &str) -> Res<Value> {
+pub(super) fn receipt(db: &Connection, project: &str, submit: &str) -> Res<Value> {
     if uuid::Uuid::parse_str(submit).is_err() {
         return Err(INVALID.into());
     }
@@ -39,10 +57,14 @@ fn receipt(db: &Connection, project: &str, submit: &str) -> Res<Value> {
     if job["value"]["submit"] != submit {
         return Err(WAIT.into());
     }
+    ledger::validate(db, project, &job["value"])?;
     Ok(job)
 }
 pub(super) fn accepted(db: &Connection, project: &str, submit: &str) -> Res<()> {
     let mut job = receipt(db, project, submit)?;
+    if job["value"]["state"] != "unknown" || !job["value"]["settled"].is_null() {
+        return Ok(());
+    }
     job["value"]["state"] = json!("submitted");
     storage::cas(
         db,
@@ -56,52 +78,48 @@ pub(super) fn accepted(db: &Connection, project: &str, submit: &str) -> Res<()> 
 pub(super) fn report(data: &Value) -> Value {
     let mut out = json!({});
     for k in [
-        "submit", "node", "remote", "state", "image", "results", "settled", "resource", "video",
-        "take", "method", "scene", "version", "ceiling", "model", "frames", "aspect", "created",
+        "submit",
+        "node",
+        "remote",
+        "state",
+        "image",
+        "results",
+        "settled",
+        "resource",
+        "video",
+        "draftVersion",
+        "received",
+        "issue",
+        "take",
+        "method",
+        "scene",
+        "version",
+        "ceiling",
+        "model",
+        "frames",
+        "aspect",
+        "created",
     ] {
         out[k] = data[k].clone();
     }
+    out["authScope"] = json!(data["scope"].as_str().filter(|s| digest(s)).map(label));
     out
-}
-pub(in crate::production::connectors) fn jobs(db: &Connection, project: &str) -> Res<Value> {
-    let mut stmt=db.prepare("SELECT d.v, v.version_no, v.target_model, t.take_code, t.qa_status, t.is_locked FROM docs d LEFT JOIN prompt_versions v ON v.id=json_extract(d.v,'$.version') LEFT JOIN takes t ON t.id=json_extract(d.v,'$.take') AND t.prompt_version_id=v.id WHERE d.project_id=? AND d.k LIKE 'dreamina/%' ORDER BY d.rowid DESC").map_err(msg)?;
-    let mut rows = stmt.query([project]).map_err(msg)?;
-    let mut list = vec![];
-    while let Some(r) = rows.next().map_err(msg)? {
-        let data: Value =
-            serde_json::from_str(&r.get::<_, String>(0).map_err(msg)?).map_err(msg)?;
-        let mut row = report(&data);
-        row["number"] = json!(r.get::<_, Option<u32>>(1).map_err(msg)?);
-        row["model"] = json!(r.get::<_, Option<String>>(2).map_err(msg)?);
-        row["code"] = json!(r.get::<_, Option<String>>(3).map_err(msg)?);
-        row["qa"] = json!(r.get::<_, Option<String>>(4).map_err(msg)?);
-        row["locked"] = json!(r.get::<_, Option<bool>>(5).map_err(msg)?);
-        list.push(row);
-    }
-    Ok(json!(list))
 }
 pub(super) fn link(db: &Connection, project: &str, job: &Value, id: &str, method: &str) -> Res<()> {
     let mut v = job["value"].clone();
-    if !v["take"].is_null() || v["settled"].is_null() {
+    if !v["take"].is_null() || !v["settled"].is_u64() || v["state"] != "succeeded" {
         return Err(WAIT.into());
     }
+    ledger::validate(db, project, &v)?;
     let key = format!("dreamina/{}", string(&v["submit"])?);
     v["take"] = json!(id);
+    ledger::take_info(db, &v)?;
     v["method"] = json!(method);
     v["received"] = json!(now());
     storage::cas(db, project, &key, &v, job["rev"].as_i64().ok_or(BAD)?)?;
     Ok(())
 }
-pub(super) fn video_spec(
-    p: &WorkspaceProfile,
-    remote: &str,
-    resource: &str,
-    job: &Value,
-) -> Res<Value> {
-    let r = call(p, &["resource", "get", resource, "--project-id", remote])?;
-    spec(&r, resource, job)
-}
-fn spec(r: &Value, resource: &str, job: &Value) -> Res<Value> {
+pub(super) fn spec(r: &Value, resource: &str, job: &Value) -> Res<Value> {
     let v = &r["video"];
     if r["resourceId"] != resource
         || r["type"] != "video"
@@ -163,6 +181,8 @@ fn ready(db: &Connection, project: &str, submit: &str) -> Res<Value> {
     let job = receipt(db, project, submit)?;
     let v = &job["value"];
     if v["image"] != false
+        || v["state"] != "succeeded"
+        || !v["issue"].is_null()
         || !v["settled"].is_u64()
         || !v["video"].is_object()
         || !v["resource"].is_string()
@@ -170,6 +190,23 @@ fn ready(db: &Connection, project: &str, submit: &str) -> Res<Value> {
         return Err(WAIT.into());
     }
     Ok(job)
+}
+// A matching MP4 is not proof of provenance. Only the exact selection shown
+// in this session may be linked to this particular operation and edition.
+pub(super) fn selection(data: &Value, file: &str, hash: &str) -> String {
+    login_tag(
+        &json!([
+            data["scope"],
+            data["scene"],
+            data["version"],
+            data["submit"],
+            data["resource"],
+            data["video"],
+            file,
+            hash
+        ])
+        .to_string(),
+    )
 }
 pub(in crate::production::connectors) fn candidates(
     b: &Backend,
@@ -185,12 +222,14 @@ pub(in crate::production::connectors) fn candidates(
         if !job["value"]["take"].is_null() {
             return Err(FILE.into());
         }
+        ledger::published(db, w, project, &job["value"])?;
         Ok((
             job,
             w.locate(db, Some(project))?,
             takes::incoming_files(db, w, project)?,
         ))
     })?;
+    check_account(p, &job["value"])?;
     let files = items(&files)?;
     let mut rows = vec![];
     for file in files.iter().skip(offset).take(12) {
@@ -203,11 +242,13 @@ pub(in crate::production::connectors) fn candidates(
                 return Err(FILE.into());
             }
             Ok(
-                json!({"file":file,"info":info,"bytes":knowledge::file(&path)?.metadata().map_err(msg)?.len()}),
+                json!({"file":file,"info":info,"bytes":knowledge::file(&path)?.metadata().map_err(msg)?.len(),
+                        "selection":selection(&job["value"],string(file)?,&info.hash)}),
             )
         };
         rows.push(inspect().unwrap_or_else(|e| json!({"file":file,"reason":e})));
     }
+    check_account(p, &job["value"])?;
     Ok(json!({"rows":rows,"offset":offset,"total":files.len()}))
 }
 #[allow(clippy::too_many_arguments)]
@@ -219,6 +260,7 @@ pub(in crate::production::connectors) fn attach(
     submit: &str,
     file: &str,
     hash: &str,
+    choice: Option<&str>,
 ) -> Res<Value> {
     if !knowledge::valid_part(file) || !file.to_lowercase().ends_with(".mp4") || !digest(hash) {
         return Err(DENIED.into());
@@ -232,15 +274,21 @@ pub(in crate::production::connectors) fn attach(
         ))
     })?;
     let v = &job["value"];
+    check_account(p, v)?;
+    if v["take"].is_null() && choice != Some(selection(v, file, hash).as_str()) {
+        return Err(FILE.into());
+    }
     let info = media::inspect(app, &path, "mp4")?;
     if info.hash != hash {
         return Err(FILE.into());
     }
     check_spec(&v["video"], &info)?;
+    check_account(p, v)?;
     b.production_scope(scope,project,|db,w|{
+        ledger::published(db,w,project,v)?;
         if path!=resolve(&w.locate(db,Some(project))?,&rel)? || file_hash(&path)?!=hash{return Err(FILE.into())}
         if let Some(id)=v["take"].as_str(){
-            let same:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM takes WHERE id=? AND prompt_version_id=? AND file_rel_path=? AND file_sha256=?)",params![id,string(&v["version"])?,rel,hash],|r|r.get(0)).map_err(msg)?;
+            let same:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM takes WHERE id=? AND prompt_version_id=? AND file_rel_path=? AND file_sha256=? AND adapter_kind='mcp_cli' AND media_kind='video')",params![id,string(&v["version"])?,rel,hash],|r|r.get(0)).map_err(msg)?;
             if !same{return Err(FILE.into())}
             return Ok(json!({"id":id}));
         }

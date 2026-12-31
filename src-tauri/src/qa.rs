@@ -87,6 +87,14 @@ pub fn folder() -> io::Result<PathBuf> {
         || !matches!(
             case().as_str(),
             "create"
+                | "studiofirst"
+                | "studioreopen"
+                | "studiodamaged"
+                | "studioorder"
+                | "studioordercheck"
+                | "studiocontinuitycheck"
+                | "studiocontinuity"
+                | "studioledger"
                 | "updates"
                 | "updatenew"
                 | "reopen"
@@ -116,6 +124,7 @@ pub fn folder() -> io::Result<PathBuf> {
                 | "s6external"
                 | "s6probe"
                 | "recheck"
+                | "editbenchreal"
                 | "editbenchsame"
                 | "editbenchpair"
                 | "editbenchchange"
@@ -299,7 +308,7 @@ pub fn prepare(backend: &Backend) -> Res<()> {
     let profile = crate::workspace_sync::by_id(&s.db, None)?;
     if !matches!(
         case().as_str(),
-        "create" | "linked" | "updates" | "updatenew"
+        "create" | "linked" | "updates" | "updatenew" | "studiofirst"
     ) {
         let p = profile.ok_or("저장한 테스트 작업 공간이 없습니다.")?;
         let root = folder().map_err(msg)?.canonicalize().map_err(msg)?;
@@ -357,7 +366,7 @@ pub fn page(web: &Webview<tauri::Wry>, event: &PageLoadPayload<'_>) {
         handle.exit(2);
     });
     let script = format!(
-        "window.__studioCase={};\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "window.__studioCase={};\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
         json!(case()),
         include_str!("../../tests/generation-qa.js"),
         include_str!("../../tests/production-qa.js"),
@@ -375,6 +384,7 @@ pub fn page(web: &Webview<tauri::Wry>, event: &PageLoadPayload<'_>) {
         include_str!("../../tests/record-qa.js"),
         include_str!("../../tests/timeline-qa.js"),
         include_str!("../../tests/update-qa.js"),
+        include_str!("../../tests/studio-flow-qa.js"),
         include_str!("../../tests/desktop-qa.js")
     );
     if let Err(e) = web.eval(script) {

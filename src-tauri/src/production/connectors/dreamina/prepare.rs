@@ -8,6 +8,8 @@ pub(in crate::production::connectors) struct Request {
     pub rev: i64,
     pub version: String,
     pub remote: String,
+    pub login: Option<String>,
+    pub existing: Option<String>,
     pub approved: bool,
     pub exceptions: Vec<Exception>,
 }
@@ -188,6 +190,8 @@ pub(in crate::production::connectors) fn create(
         rev,
         version,
         remote,
+        login,
+        existing,
         approved,
         exceptions,
     } = request;
@@ -216,8 +220,17 @@ pub(in crate::production::connectors) fn create(
     let (scene, old) = b.production_scope(profile_id, project, |db, w| {
         Ok((checked(db, w)?, storage::doc(db, project, &key)?))
     })?;
+    if existing
+        .as_ref()
+        .is_some_and(|node| old["value"]["node"] != *node)
+    {
+        return Err("저장한 초안 번호가 다릅니다. 수령 목록을 다시 확인하세요.".into());
+    }
     let s = &scene.shot;
-    let scope = scoped_wallet(p)?.2;
+    let (session, _, scope) = scoped_wallet(p)?;
+    if old["rev"] == 0 && login.as_deref() != Some(login_tag(&session).as_str()) {
+        return Err("로그인 상태가 바뀌었습니다. 연결 확인 후 초안 저장을 다시 승인하세요.".into());
+    }
     let spec = call(p, &["model", MODEL, "--type", "video"])?;
     sample_model(&spec, &json!({"model":MODEL,"mode":"t2v"}))?;
     let mut record = old["value"].clone();
@@ -241,6 +254,7 @@ pub(in crate::production::connectors) fn create(
         let row = free_row(p, &remote, pos.y)?;
         let y = row.to_string();
         record = json!({"scope":scope,"scene":scene.id,"version":version,"remote":remote,
+                        "created":now(),"model":MODEL,"frames":draft::frames(s)?,"aspect":s["aspect"],
                         "node":node,"update":update,"x":pos.x,"y":row});
         let args = [
             "node",
@@ -273,7 +287,9 @@ pub(in crate::production::connectors) fn create(
         ];
         let plan = call(p, &[args.as_slice(), &["--dry-run"]].concat())?;
         check_plan(&plan, &record, s)?;
-        receipts::check_account(p, &record)?;
+        if scoped_wallet(p)?.0 != session {
+            return Err(ACCOUNT_CHANGED.into());
+        }
         b.production_scope(profile_id, project, |db, w| {
             let tx = db
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)

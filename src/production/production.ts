@@ -110,6 +110,7 @@ export type Shot = {
   fields: Blocks
   mode: 'blocks' | 'raw'
   originals: Record<string, string>
+  scriptLine?: string
   request: string
   notes: string
 }

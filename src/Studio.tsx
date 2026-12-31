@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import {
@@ -50,6 +50,7 @@ import './studio.css'
 import { ProductionContext, useProductionState, type Phase } from './production/session'
 import { ProductionMain, ProductionDock } from './production/Workspace'
 
+const ScriptStart = lazy(() => import('./production/ScriptStart'))
 const steps = ['기획', '시트', '연출안', '캔버스', '검수', '타임라인']
 type Change = {
   id: string
@@ -693,6 +694,11 @@ export default function Studio({
     >
       <ProductionContext.Provider value={production}>
         <div className="studio" data-workspace={state.profile.id} data-phase={phase}>
+          {production.modal === 'script' && active && (
+            <Suspense fallback={<Busy>대본 준비 중</Busy>}>
+              <ScriptStart key={active.id} />
+            </Suspense>
+          )}
           <a className="skip skip-link" href="#main">
             본문으로 건너뛰기
           </a>

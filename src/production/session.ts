@@ -76,7 +76,7 @@ export function useProductionState({ project, send, revision, notice, fail, show
   const [audit, setAudit] = useState<Audit | null>(null),
     [exceptions, setExceptions] = useState<Exception[]>([])
   const [field, setField] = useState<Field>('scene')
-  const [modal, setModal] = useState<'scenes' | 'tools' | null>(null)
+  const [modal, setModal] = useState<'scenes' | 'tools' | 'script' | null>(null)
   const history = useRef<History>(empty()),
     latest = useRef(body),
     baseline = useRef(body)
@@ -141,7 +141,7 @@ export function useProductionState({ project, send, revision, notice, fail, show
     clearAudit()
     return () => time.stop()
   }, [projectId, time])
-  const needed = phase > 1 && !!projectId && !ready
+  const needed = (phase > 1 || modal === 'script') && !!projectId && !ready
   useEffect(() => {
     if (!needed || !projectId) return
     let live = true

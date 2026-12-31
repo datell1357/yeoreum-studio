@@ -1,0 +1,102 @@
+.script-start {
+  color: var(--soft);
+  font-size: 14px;
+}
+.script-start .row {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.script-start label,
+.script-start strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.script-start textarea {
+  min-height: 144px;
+  height: min(22dvh, 200px);
+  line-height: 1.8;
+  padding: 12px 16px;
+  resize: vertical;
+  user-select: text;
+}
+.script-choices label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.script-choices select {
+  min-width: 88px;
+  font-variant-numeric: tabular-nums;
+}
+.script-choices span { margin-left: auto; }
+.script-beats, .script-cues {
+  flex: 0 0 auto;
+  max-height: 184px;
+  min-height: 40px;
+  overflow: auto;
+  border-block: 1px solid var(--line);
+}
+.script-beats li,
+.script-cues button {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 80px 64px;
+  width: 100%;
+  min-height: 44px;
+  height: auto;
+  text-align: left;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 8px;
+  line-height: 1.55;
+}
+.script-beats li + li, .script-cues li + li { border-top: 1px solid var(--line); }
+.script-beats span:not(:nth-child(2)),
+.script-cues span:not(:nth-child(2)) {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+.script-beats span:nth-child(n+3), .script-cues span:last-child { text-align: right; }
+.script-cues button { grid-template-columns: 24px minmax(0, 1fr) 64px; white-space: normal; }
+.script-cues button:is(:hover, [aria-current]) { background: var(--raised); }
+.script-cues button[aria-current] span:first-child { color: var(--action); }
+.script-start p { color: var(--muted); font-size: 13px; line-height: 1.65; }
+.script-start p[role=alert] { color: var(--orange); }
+.rough-player, .script-stage {
+  flex: none;
+  position: relative;
+  background: var(--floor);
+  width: 100%;
+  height: min(36dvh, 360px);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.rough-player video, .rough-play, .rough-play img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  object-fit: contain;
+}
+.rough-play {
+  position: absolute;
+  inset: 0;
+  background: var(--floor);
+  outline-offset: -3px;
+}
+.rough-play svg {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  padding: 12px;
+  border-radius: 50%;
+  background: rgb(8 11 16 / 80%);
+  color: var(--ink);
+  fill: currentColor;
+}
+.rough-play:hover svg { color: var(--action); }
+.script-stage canvas { object-fit: contain; }
+.rough-seek input, .script-start progress { accent-color: var(--action); flex: 1; }
+.rough-seek span { min-width: 92px; text-align: right; font-variant-numeric: tabular-nums; }
+.script-footer { gap: 8px; flex-wrap: wrap; }

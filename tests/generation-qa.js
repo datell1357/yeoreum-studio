@@ -576,30 +576,47 @@ window.generationTest = async function (ctx) {
     await press('Dreamina 연결 확인')
     await idle()
     assert(!!$('.connect-info .p-ok'), '공식 도구와 모델 목록 확인', $('.connect-info')?.innerText)
-    await input('프로젝트 UUID', remote)
-    const start = performance.now()
-    await press('영상 초안 저장')
-    await el('#proceed')
-    assert($('#proceed').innerText.includes('초안'), '저장 승인과 제출 분리')
-    await snap('draft_approval')
-    await confirm()
-    const node = $('input[aria-label="노드 ID"]')?.value
-    assert(!!node, '공식 노드 저장 및 재조회', $('.toast')?.innerText)
-    trace.node = node
-    trace.timing.prepare = Math.round(performance.now() - start)
-    await dismiss()
-    const repeat = await call('prepare', { version, rev, remote, approved: true })
-    assert(repeat.node === node, '동일 초안 다시 열면 노드 번호 유지')
+    const saved = await call('ledger')
+    if (saved.length) {
+      const [existing] = saved
+      assert(
+        saved.length === 1 && existing.draft && !existing.blocked && existing.state === 'saved' &&
+          existing.remote === remote && existing.version === version,
+        '기존 공식 초안과 발행판 일치'
+      )
+      await press('초안 번호 불러오기', '.generation-order')
+      assert($('input[aria-label="노드 ID"]')?.value === existing.node, '저장한 초안 복귀')
+      await dismiss()
+    } else {
+      await input('프로젝트 UUID', remote)
+      const start = performance.now()
+      await press('영상 초안 저장')
+      await el('#proceed')
+      assert($('#proceed').innerText.includes('초안'), '저장 승인과 제출 분리')
+      await snap('draft_approval')
+      await confirm()
+      const node = $('input[aria-label="노드 ID"]')?.value
+      assert(!!node, '공식 노드 저장 및 재조회', $('.toast')?.innerText)
+      trace.node = node
+      trace.timing.prepare = Math.round(performance.now() - start)
+      await dismiss()
+      const repeat = await call('prepare', { version, rev, remote, existing: node, approved: true })
+      assert(repeat.node === node, '동일 초안 다시 열면 노드 번호 유지')
+    }
     const t = performance.now()
     await press('저장된 노드 견적 확인')
     await idle()
     trace.timing.price = Math.round(performance.now() - t)
-    trace.price = $('.quoted-cost')?.innerText
+    // Keep the account label out of the persisted trace.
+    trace.price = $('.quoted-cost')?.innerText.split('\n')[0]
     assert(
-      trace.price?.includes('크레딧') && !!button('한 건 승인 검토'),
+      trace.price?.includes('크레딧') && $('.quoted-cost').innerText.includes('미제출') &&
+        !!button('한 건 승인 검토'),
       '실제 견적과 승인 전 정지',
       trace.price
     )
+    if (saved.length)
+      assert(JSON.stringify(await call('ledger')) === JSON.stringify(saved), '조회 전후 초안과 원장 불변')
     await checkpoint('quote_1440', $('.quoted-cost'))
     assert(!(await call('jobs')).length && (await budget()).reserved === '0', '제출과 비용 예약 없음')
   }
@@ -682,7 +699,9 @@ window.generationTest = async function (ctx) {
     const a = candidates.find((c) => c.file === '결과A.mp4'),
       b = candidates.find((c) => c.file === '결과B.mp4')
     const attach = (param) =>
-      call('attach', { submit, file: a.file, hash: a.info.hash, approved: true, ...param })
+      call('attach', { submit, file: a.file, hash: a.info.hash, selection: a.selection, approved: true, ...param })
+    await refused(() => attach({ selection: undefined }), '파일 선택 누락')
+    await refused(() => attach({ selection: b.selection }), '다른 파일 선택 정보 차단')
     await refused(() => attach({ approved: false }), '연결 승인 누락')
     await refused(() => attach({ file: b.file }), '다른 파일과 이전 해시 조합 차단')
     await refused(() => attach({ file: '../' + a.file }), '작품 폴더 이탈 차단')

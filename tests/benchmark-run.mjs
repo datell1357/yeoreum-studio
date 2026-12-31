@@ -30,14 +30,15 @@ const app = resolve('src-tauri/target/debug/yeoreum-studio')
 const names = execFileSync('/usr/bin/nm', [app], { maxBuffer: 100 * 1024 ** 2, encoding: 'utf8' })
 assert.match(names, / T _ys_qa_background$/m)
 const root = realpathSync('_검수')
-const evidence = join(root, '7단계')
+const currentStudy = process.env.STUDIO_BENCH_VARIANT === '22'
+const evidence = join(root, currentStudy ? '22단계' : '7단계')
 assert.equal(realpathSync(evidence), evidence)
 for (const suffix of runs) {
   assert.match(suffix, /^[a-z][a-z0-9]{1,15}$/)
-  const run = 'P3-s7' + suffix
+  const run = (currentStudy ? 'P3-s22' : 'P3-s7') + suffix
   const data = join(root, '앱-' + run)
   assert(!existsSync(data))
-  if (groups[group].includes('spot')) assert(existsSync(join(evidence, '광고입력', '회전.mp4')))
+  if (groups[group].includes('spot')) assert(existsSync(join(root, '7단계', '광고입력', '회전.mp4')))
   execFileSync(process.execPath, ['tests/pro-prepare.mjs', run])
   const dir = join(data, '봄날 작업실/작품/01_파도_우체국/01화/03_테이크')
   assert.equal(realpathSync(dir).normalize('NFC'), dir.normalize('NFC'))

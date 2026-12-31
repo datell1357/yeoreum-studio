@@ -5,6 +5,7 @@ import { useSession } from './session'
 import { secs, total, rawOf } from './production'
 import { pad, isWeb, roles, targets, type Shot, type Sheet, type Stored } from './production'
 import { Group, Pick, Text } from './controls'
+import type { Receipt } from './GenerationJobsModel'
 
 const WebBridge = lazy(() => import('./WebBridge').then((m) => ({ default: m.WebBridge })))
 const GenerationJobs = lazy(() => import('./GenerationJobs').then((m) => ({ default: m.GenerationJobs })))
@@ -12,6 +13,8 @@ const LocalVideo = lazy(() => import('./LocalVideo').then((m) => ({ default: m.L
 
 type Status = {
   ready: boolean
+  authScope?: string
+  login?: string
   version?: string
   reason?: string
   tools?: number
@@ -26,7 +29,7 @@ type Status = {
   canBind?: boolean
 }
 type Diagnostic = { width: number; height: number; bytes: number; hash: string; ms: number; job: string }
-type Quote = { video: boolean; ceiling: number; quote: string; model: string; item: string; count: number }
+type Quote = { video: boolean; ceiling: number; quote: string; model: string; item: string; count: number; authScope: string; draftVersion: number }
 type Result = {
   take?: string
   previous?: string
@@ -68,16 +71,20 @@ export function Target() {
     </>
   )
 }
+type Cursor = { selected: string; select: (key: string) => void }
 export function Tools() {
   const { shot } = useSession()
+  const { active } = useStudio()
+  const [selected, select] = useState('')
+  const key = [active?.id, shot.id, shot.platform, isWeb(shot)].join('/')
   return (
     <Suspense fallback={<p className="p-sub">제작 도구 불러오는 중</p>}>
-      <ToolsForTarget key={shot.id + '/' + shot.platform + '/' + isWeb(shot)} />
+      <ToolsForTarget key={key} selected={selected} select={select} />
       <LocalVideo />
     </Suspense>
   )
 }
-function ToolsForTarget() {
+function ToolsForTarget(cursor: Cursor) {
   const { shot } = useSession()
   if (isWeb(shot))
     return (
@@ -86,12 +93,12 @@ function ToolsForTarget() {
           <Target />
         </Group>
         <WebBridge key={shot.id + '/' + shot.platform} />
-        <GenerationJobs />
+        <GenerationJobs {...cursor} />
       </>
     )
-  return <Connection key={shot.id + '/' + shot.platform} target={shot.platform} />
+  return <Connection key={shot.id + '/' + shot.platform} target={shot.platform} {...cursor} />
 }
-function Connection({ target }: { target: Shot['platform'] }) {
+function Connection({ target, ...cursor }: { target: Shot['platform'] } & Cursor) {
   const { modal, notice, update, send, budget, fail } = useStudio()
   const {
     query,
@@ -117,9 +124,20 @@ function Connection({ target }: { target: Shot['platform'] }) {
     [checkpoint, pick] = useState('')
   const [category, role] = useState<Sheet['role']>('character')
   const [quote, review] = useState<Quote | null>(null)
+  const [restored, restore] = useState<Receipt | null>(null)
   const [submit, recover] = useState(''),
     [result, receive] = useState<Result | null>(null)
   const version = versions[0]?.id
+  const existing = restored?.version === version && restored?.remote === remote && restored?.node === node
+    ? restored : null
+  function restoreDraft(row: Receipt) {
+    if (!row.draft || row.version !== version || row.scene !== shot.id) return
+    review(null)
+    bind(row.remote)
+    setNode(row.node)
+    restore(row)
+    notice(info?.ready ? '기존 초안 번호를 불러왔습니다. 견적은 새로 확인하세요.' : '초안 번호를 불러왔습니다. Dreamina 연결을 확인하세요.')
+  }
   const canRun = !!version && !dirty && !!audit && !audit.report.hard && !audit.report.rubrics.length
   function call<T>(kind: string, params: Record<string, unknown> = {}) {
     return query<T>({ op: 'connect', request: { kind, ...params } })
@@ -300,6 +318,15 @@ function Connection({ target }: { target: Shot['platform'] }) {
         : ''
   function prepare() {
     if (!canRun || !video || draftBlocked || !remote) return
+    if (existing) {
+      void job('저장한 초안 확인 중', async () => {
+        review(null)
+        await call('prepare', { rev, version, remote, exceptions, existing: existing.node, approved: true })
+        restore({ ...existing, state: 'saved' })
+        notice('기존 초안을 확인했습니다. 새 견적을 확인하세요.')
+      })
+      return
+    }
     modal({
       kind: 'confirm',
       title: '영상 초안을 한 건 저장할까요?',
@@ -324,6 +351,7 @@ function Connection({ target }: { target: Shot['platform'] }) {
             rev,
             version,
             remote,
+            login: info?.login,
             exceptions,
             approved: true,
           })
@@ -335,7 +363,12 @@ function Connection({ target }: { target: Shot['platform'] }) {
   function price() {
     void job('견적 확인 중', async () => {
       review(null)
-      review(await call<Quote>('quote', { remote, node, rev, version }))
+      const result = await call<Quote>('quote', { remote, node, rev, version })
+      if (result.authScope !== info?.authScope) {
+        set(null)
+        throw new Error('연결 계정이 바뀌었습니다. Dreamina 연결을 다시 확인하세요.')
+      }
+      review(result)
     })
   }
   function run() {
@@ -345,6 +378,8 @@ function Connection({ target }: { target: Shot['platform'] }) {
       kind: 'confirm',
       title: '이 노드 한 건을 제출할까요?',
       note:
+        'Dreamina · 계정 범위 ' + approved.authScope + ' · v' + pad(versions[0].number) +
+        ' · 원격 초안 ' + approved.draftVersion + '\n' +
         approved.model +
         ' · ' +
         approved.item +
@@ -407,7 +442,8 @@ function Connection({ target }: { target: Shot['platform'] }) {
             )}
             {info.ready && target === 'dreamina' && (
               <p>
-                로그인 확인 · 이미지 {info.images?.length}개, 영상 {info.videos?.length}개 모델
+                로그인 확인 · 계정 범위 {info.authScope}<br />
+                이미지 {info.images?.length}개, 영상 {info.videos?.length}개 모델
               </p>
             )}
             {info.ready && target === 'newtake' && (
@@ -425,6 +461,13 @@ function Connection({ target }: { target: Shot['platform'] }) {
           </div>
         )}
       </Group>
+      <GenerationJobs
+        {...cursor}
+        tracking={!!watch}
+        refresh={submit}
+        authScope={info?.authScope}
+        restoreDraft={target === 'dreamina' ? restoreDraft : undefined}
+      />
       {info?.ready && target === 'local' && (
         <>
           <Group title="로컬 시험">
@@ -521,8 +564,9 @@ function Connection({ target }: { target: Shot['platform'] }) {
               label="프로젝트 UUID"
               value={remote}
               change={(v) => {
-                bind(v.trim())
+                bind(v.trim().toLowerCase())
                 setNode('')
+                restore(null)
                 review(null)
               }}
             />
@@ -535,7 +579,7 @@ function Connection({ target }: { target: Shot['platform'] }) {
                   <p className="p-warn">{draftBlocked}</p>
                 ) : (
                   <button className="btn" onClick={prepare} disabled={!canRun || !remote || !!watch}>
-                    영상 초안 저장
+                    {existing ? '기존 초안 확인' : '영상 초안 저장'}
                   </button>
                 )}
               </>
@@ -545,6 +589,7 @@ function Connection({ target }: { target: Shot['platform'] }) {
               value={node}
               change={(v) => {
                 setNode(v.trim())
+                restore(null)
                 review(null)
               }}
             />
@@ -618,7 +663,8 @@ function Connection({ target }: { target: Shot['platform'] }) {
             {!epoch && quote && (
               <>
                 <p className="quoted-cost" role="status">
-                  {quote.model} · {quote.count}건 · 최대 {quote.ceiling} 크레딧
+                  {quote.model} · {quote.count}건 · 최대 {quote.ceiling} 크레딧<br />
+                  원격 초안 {quote.draftVersion} · 계정 범위 {quote.authScope} · 미제출
                 </p>
                 <button className="btn primary" onClick={run} disabled={!canRun}>
                   한 건 승인 검토
@@ -635,7 +681,6 @@ function Connection({ target }: { target: Shot['platform'] }) {
           )}
         </>
       )}
-      <GenerationJobs tracking={!!watch} refresh={submit} />
       {info?.ready && !canRun && target !== 'newtake' && (
         <Group title="제출 전 확인">
           <p>현재 대상을 검사하고 같은 내용의 발행본을 선택하세요.</p>

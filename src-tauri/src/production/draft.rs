@@ -225,6 +225,7 @@ fn validate(body: &Value) -> Res<()> {
                 || !s["originals"].as_object().is_some_and(|o| {
                     o.len() <= 128 && o.iter().all(|(k, v)| k.len() <= 550 && short(v, 1 << 20))
                 })
+                || (!s["scriptLine"].is_null() && !short(&s["scriptLine"], 4096))
                 || !["request", "notes", "guide", "focus"]
                     .iter()
                     .all(|k| short(&s[k], 1 << 20))

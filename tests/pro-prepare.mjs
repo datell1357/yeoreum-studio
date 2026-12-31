@@ -4,8 +4,8 @@ import { join, relative } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import assert from 'node:assert/strict'
 const run = process.argv[2]
-assert(/^P3-s[567][a-z0-9]+$/.test(run))
-const upgrade = run.startsWith('P3-s7') && !run.startsWith('P3-s7tail')
+assert(/^P3-s(?:[567]|22)[a-z0-9]+$/.test(run))
+const upgrade = run.startsWith('P3-s22') || (run.startsWith('P3-s7') && !run.startsWith('P3-s7tail'))
 const old = realpathSync(
   '_검수/앱-' + (upgrade ? 'P3-s6reg01' : /^P3-s[567]tail/.test(run) ? 'P3-s4tail30' : 'P3-s4cmp30')
 )
