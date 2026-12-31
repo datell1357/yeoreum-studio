@@ -30,7 +30,40 @@ export async function fields(spec, command) {
   if (!prompt || !prompt.matches(spec.fields.join(','))) return refuse('사용할 원문 칸 한 곳을 확인하세요.')
   const textarea = prompt instanceof HTMLTextAreaElement
   const read = () => (textarea ? prompt.value : prompt.innerText.replace(/\r\n/g, '\n'))
-  if (read().trim() || prompt.querySelector('img,video,audio,[contenteditable=false]'))
+  // Dreamina paints its empty editor hint as a read-only widget and a separator image.
+  // Only accept that complete shape. A mention, draft or attachment must still block input.
+  function emptyPrompt() {
+    if (!read().trim() && !prompt.querySelector('img,video,audio,[contenteditable=false]')) return true
+    if (
+      location.origin !== 'https://dreamina.capcut.com' ||
+      !prompt.matches('.tiptap.ProseMirror[contenteditable=true][role=textbox]') ||
+      prompt.childNodes.length !== 1
+    )
+      return false
+    const p = prompt.firstElementChild
+    if (!p?.matches('p[data-document-placeholder]') || p.childNodes.length !== 3) return false
+    const [hint, separator, end] = p.children
+    if (
+      !hint?.matches('span.document-placeholder-widget.ProseMirror-widget[contenteditable=false]') ||
+      !separator?.matches('img.ProseMirror-separator:not([src]):not([srcset])') ||
+      !end?.matches('br.ProseMirror-trailingBreak') ||
+      !hint.innerText.trim()
+    )
+      return false
+    // Signed-in editors also show a single textless @ help button inside the hint.
+    if (!hint.childElementCount) return true
+    const icon = hint.firstElementChild
+    return (
+      hint.childElementCount === 1 &&
+      icon.matches('button[type=button][aria-label*="@"]') &&
+      !icon.textContent.trim() &&
+      !icon.querySelector('[contenteditable]') &&
+      !icon.hasAttribute('contenteditable') &&
+      icon.querySelectorAll('*').length === 3 &&
+      !!icon.querySelector(':scope > svg[role=presentation] > g > path')
+    )
+  }
+  if (!emptyPrompt())
     return refuse('작성 중인 원문을 보존했습니다. 빈 칸에서 다시 시도하세요.')
   const input = choose(
     spec.files,
@@ -77,7 +110,7 @@ export async function fields(spec, command) {
   }
   if (
     !prompt.isConnected ||
-    read().trim() ||
+    !emptyPrompt() ||
     location.origin !== spec.origin ||
     (files.length && (!input.isConnected || input.files.length))
   )
