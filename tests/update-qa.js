@@ -101,7 +101,7 @@ window.updateTest = async function ({ scenario, trace, $, all, call, assert, unt
   await status('브라우저에 요청')
   trace.release = await info()
   assert(trace.release.urls.length === 1 && decodeURIComponent(trace.release.urls[0]) ===
-    'https://github.com/datell1357/yeoreum-studio-releases/releases/download/v' + next + '/여름스튜디오-' + next + '-macOS-arm64.zip',
+    'https://github.com/datell1357/yeoreum-studio/releases/download/v' + next + '/Yeoreum-Studio-' + next + '-macOS-arm64.zip',
     '해당 버전의 공식 앱 파일만 한 번 요청')
   await snap('requested')
 }

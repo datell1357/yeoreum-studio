@@ -10,6 +10,17 @@ fn samples(frames: u32) -> usize {
 }
 const BAD: &str = "오디오를 읽을 수 없습니다. WAV, AIFF, MP3, AAC, M4A 또는 FLAC을 확인하세요.";
 
+fn audio_format(ext: &str) -> bool {
+    matches!(ext, "aiff" | "mp3" | "wav" | "aac" | "flac")
+}
+
+pub(super) fn supports_sound(rel: &str) -> bool {
+    rel.rsplit_once('.').is_some_and(|(_, suffix)| {
+        let ext = suffix.to_ascii_lowercase();
+        ext == "m4a" || audio_format(&ext)
+    })
+}
+
 fn input(cmd: &mut Command, path: &Path) -> Res<()> {
     let ext = path
         .extension()
@@ -21,7 +32,7 @@ fn input(cmd: &mut Command, path: &Path) -> Res<()> {
             render::movie_input(cmd, path);
             return Ok(());
         }
-        "aiff" | "mp3" | "wav" | "aac" | "flac" => ext.as_str(),
+        format if audio_format(format) => format,
         _ => return Err(BAD.into()),
     };
     cmd.args([

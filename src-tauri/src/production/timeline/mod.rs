@@ -495,9 +495,12 @@ impl Backend {
                 self.production_scope(p, project, |db, w| takes::incoming_files(db, w, project))
             }
             FootageInfo { name } => self.camera(app, profile, project, &name, None),
-            FootageFrame { name, hash, index } => self.production_scope(p, project, |db, w| {
-                footage::frame(db, w, project, &name, &hash, index)
-            }),
+            FootageFrame { name, hash, index } => {
+                let file = self.production_scope(p, project, |db, w| {
+                    footage::frame_path(db, w, project, &name, &hash, index)
+                })?;
+                footage::preview(app, &file, &hash, index, true)
+            }
             RegisterFootage {
                 name,
                 hash,
@@ -531,20 +534,29 @@ impl Backend {
                 index,
                 small,
             } => player::still(self, profile, project, &key, &hash, index, small),
-            Frame { id, index, strip } => self.production_scope(p, project, |db, w| {
-                let s = plan::source(db, w, project, &id, false)?;
+            Frame { id, index, strip } => {
+                let s = self.production_scope(p, project, |db, w| {
+                    plan::source(db, w, project, &id, false)
+                })?;
                 if index < s.first as usize || index >= s.frames as usize {
                     return Err(DENIED.into());
                 }
                 if s.adapter == "camera" {
-                    return Ok(json!(asset_watcher::preview_at(
-                        &s.take.path,
-                        !strip,
-                        Some(index as u32)
-                    )?));
+                    let index = index as u32;
+                    // Received masters have already been verified as 24 fps.
+                    if s.take.report["received"].is_object() {
+                        return Ok(json!(asset_watcher::preview_at(
+                            &s.take.path,
+                            !strip,
+                            Some(index)
+                        )?));
+                    }
+                    return footage::preview(app, &s.take.path, &s.take.hash, index, !strip);
                 }
-                review::cut_frame(db, w, project, &id, index, strip)
-            }),
+                self.production_scope(p, project, |db, w| {
+                    review::cut_frame(db, w, project, &id, index, strip)
+                })
+            }
             Stop => self.production_scope(p, project, |_, _| {
                 self.turns.stop(&format!("{owner}/edit"));
                 Ok(Value::Null)

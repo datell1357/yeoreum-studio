@@ -19,6 +19,15 @@ fn ratio(v: &str) -> Option<f64> {
     let (n, d) = v.split_once('/')?;
     Some(n.parse::<f64>().ok()? / d.parse::<f64>().ok()?)
 }
+pub(super) fn image_ext(header: &[u8]) -> Res<&'static str> {
+    if header.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Ok("png")
+    } else if header.starts_with(b"\xff\xd8\xff") {
+        Ok("jpg")
+    } else {
+        Err(BAD.into())
+    }
+}
 pub(super) fn inspect(app: &AppHandle, path: &Path, ext: &str) -> Res<Info> {
     let dir = path.parent().ok_or(DENIED)?;
     let video = ext == "mp4";
@@ -34,8 +43,8 @@ pub(super) fn inspect(app: &AppHandle, path: &Path, ext: &str) -> Res<Info> {
     (&f).read_exact(&mut header).map_err(msg)?;
     if !match ext {
         "mp4" => &header[4..8] == b"ftyp",
-        "png" => header.starts_with(b"\x89PNG\r\n\x1a\n"),
-        _ => header.starts_with(b"\xff\xd8\xff"),
+        "png" => image_ext(&header)? == "png",
+        _ => image_ext(&header)? == "jpg",
     } {
         return Err(BAD.into());
     }

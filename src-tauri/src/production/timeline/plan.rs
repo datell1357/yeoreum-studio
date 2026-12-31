@@ -157,7 +157,7 @@ impl Edit {
             for r in clip.sounds() {
                 if !digest(&r.hash)
                     || !r.rel.split('/').all(knowledge::valid_part)
-                    || asset_watcher::kind(&r.rel) != Some("audio")
+                    || !audio::supports_sound(&r.rel)
                 {
                     return Err(SOUND.into());
                 }
@@ -383,13 +383,25 @@ pub(super) fn catalog(db: &Connection, w: &Workspace, project: &str) -> Res<Valu
 pub(super) fn sound_list(db: &Connection, w: &Workspace, query: &str) -> Res<Value> {
     knowledge::ensure_safe(query)?;
     let mut stmt=db.prepare("SELECT rel_path,sha256,duration_sec FROM asset_index WHERE profile_id=? AND kind='audio'
-        AND missing=0 AND bytes>0 AND instr(lower(rel_path),?)>0 ORDER BY favorite DESC,mtime_ms DESC LIMIT 100").map_err(msg)?;
-    let rows=stmt.query_map(params![w.profile.id,knowledge::nfc(query).to_lowercase()],|r|Ok(json!({
-        "rel":r.get::<_,String>(0)?,"hash":r.get::<_,Option<String>>(1)?,"duration":r.get::<_,Option<f64>>(2)?
-    }))).map_err(msg)?;
-    Ok(Value::Array(
-        rows.collect::<Result<Vec<_>, _>>().map_err(msg)?,
-    ))
+        AND missing=0 AND bytes>0 AND instr(lower(rel_path),?)>0 ORDER BY favorite DESC,mtime_ms DESC").map_err(msg)?;
+    let mut rows = stmt
+        .query(params![w.profile.id, knowledge::nfc(query).to_lowercase()])
+        .map_err(msg)?;
+    let mut list = Vec::new();
+    while let Some(row) = rows.next().map_err(msg)? {
+        let rel: String = row.get(0).map_err(msg)?;
+        if !audio::supports_sound(&rel) {
+            continue;
+        }
+        list.push(json!({
+            "rel":rel,"hash":row.get::<_,Option<String>>(1).map_err(msg)?,
+            "duration":row.get::<_,Option<f64>>(2).map_err(msg)?
+        }));
+        if list.len() == 100 {
+            break;
+        }
+    }
+    Ok(Value::Array(list))
 }
 
 pub(super) struct Plan {
@@ -580,6 +592,23 @@ pub(in crate::production) fn check_edit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sound_choices_and_pronunciation_patches_match_the_decoder() {
+        let mut edit = json!({"clips":[{"take":uid(),"start":0,"end":24,"script":"우리","captions":["","",""],"level":100,"volume":30,
+            "patches":[{"start":2,"end":6,"word":"우","reading":"우"}]}],"burn":false,"aspect":"16:9","size":480});
+        for ext in [
+            "wav", "aiff", "mp3", "AAC", "M4A", "flac", "OGG", "ogg", "mp4",
+        ] {
+            let sound = json!({"rel":format!("voice.{ext}"),"hash":"a".repeat(64)});
+            let supported = !matches!(ext, "ogg" | "OGG" | "mp4");
+            for field in ["/clips/0/sound", "/clips/0/patches/0/sound"] {
+                let parent = field.strip_suffix("/sound").unwrap();
+                edit.pointer_mut(parent).unwrap()["sound"] = sound.clone();
+                assert_eq!(parse(&edit).is_ok(), supported, "{field} {ext}");
+                edit.pointer_mut(parent).unwrap()["sound"] = Value::Null;
+            }
+        }
+    }
     #[test]
     fn reference_cut_is_for_45_only() {
         for model in ["Kling 4.5", "KLING-v4-5-Pro", "클링 4.5", "kling video 4.5"] {

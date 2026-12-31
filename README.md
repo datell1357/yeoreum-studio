@@ -2,11 +2,17 @@
 
 macOS에서 영상 기획부터 시트, 3D 프리비즈, 검수, 편집, 인계까지 이어서 작업하는 Tauri 데스크톱 앱입니다.
 
-[0.16.0 전체 소스](https://github.com/datell1357/yeoreum-studio/tree/stage/16) · [단계별 PR](https://github.com/datell1357/yeoreum-studio/pulls) · [16단계 설계서](https://github.com/datell1357/yeoreum-studio/blob/stage/16/_문서/00_통합_설계서.md)
+[최신 macOS 앱](https://github.com/datell1357/yeoreum-studio/releases/latest) · [설계서](_문서/00_통합_설계서.md) · [업데이트 안내](_문서/41_첫_공개판_배포와_업데이트_명세서.md)
 
-## 검토 순서
+## 설치와 업데이트
 
-`main`은 검토를 시작하는 기준 브랜치입니다. 1단계는 `main`, 2단계부터는 바로 앞 단계가 비교 기준입니다. 각 브랜치에는 해당 단계까지 누적된 소스가 있습니다. 뒤 단계의 PR에서 앞 단계 변경을 다시 읽을 필요가 없습니다.
+Apple Silicon Mac과 macOS 13 이상이 필요합니다. 릴리스에서 이름이 `Yeoreum-Studio-`로 시작하고 `-macOS-arm64.zip`으로 끝나는 파일을 받으세요. ZIP을 풀고 여름스튜디오 앱을 응용 프로그램에 넣은 뒤, 첫 실행에서 작업 폴더를 연결하세요.
+
+0.17.2부터 설정 오른쪽에 업데이트 버튼이 있습니다. 회색일 때 누르면 새 버전을 확인합니다. 파란 점이 보일 때 누르면 브라우저에 해당 ZIP을 요청합니다. 이전 로컬판 사용자는 이번에 한 번 직접 받아 교체해 주세요.
+
+## 개발 이력
+
+처음 17개 PR은 직전 단계와 비교할 수 있도록 순서대로 연결했습니다. 17단계의 구현과 첫 공개판은 main을 대상으로 한 통합 PR에 포함했습니다.
 
 | 단계 | 내용 | 검토 범위 |
 | ---: | --- | --- |
@@ -26,11 +32,12 @@ macOS에서 영상 기획부터 시트, 3D 프리비즈, 검수, 편집, 인계�
 | [14](https://github.com/datell1357/yeoreum-studio/tree/stage/14) | 외부 편집 인계 전 점검과 발행 화면 유지 | 0.14.0 |
 | [15](https://github.com/datell1357/yeoreum-studio/tree/stage/15) | 최종 영상과 자막을 OTIOZ 한 파일로 인계 | 0.15.0 |
 | [16](https://github.com/datell1357/yeoreum-studio/tree/stage/16) | 받은 인계본을 다른 회차에서 이어 편집 | 0.16.0 |
-| [17](https://github.com/datell1357/yeoreum-studio/tree/stage/17) | 인계 영상 그대로 재출력 명세 | 설계 검토용 초안 |
+| [17](_문서/39_17단계_실행과_검증.md) | 인계 영상 그대로 재출력 | 0.17.0 |
+| [공개판](_문서/41_첫_공개판_배포와_업데이트_명세서.md) | 업데이트 확인과 첫 공개 릴리스 | 0.17.2 |
 
 ## 로컬 검사
 
-Apple Silicon Mac에서 Node.js 24, Rust와 Xcode 명령행 도구를 준비합니다. 앱 소스가 있는 단계 브랜치에서 `npm ci`로 의존성을 설치하고, `npm run check`로 타입·빌드·테스트를 확인합니다. 로컬 앱 패키지는 `npm run app`으로 만듭니다. 실제 작업실과 연결하는 검사는 별도 자료와 설정이 필요합니다.
+Apple Silicon Mac에서 Node.js 24, Rust와 Xcode 명령행 도구를 준비합니다. 저장소 루트에서 `npm ci`로 의존성을 설치하고, `npm run check`로 타입·빌드·테스트를 확인합니다. 로컬 앱 패키지는 `npm run app`으로 만듭니다. 실제 작업실과 연결하는 검사는 별도 자료와 설정이 필요합니다.
 
 ## 이력과 자료 범위
 

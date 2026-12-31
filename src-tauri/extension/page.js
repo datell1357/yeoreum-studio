@@ -135,7 +135,8 @@ export async function results(origin, kind, chosen) {
       ext = 'mp4'
     } else if (!['png', 'jpg', 'jpeg'].includes(ext)) {
       if (anchor) continue
-      ext = 'png'
+      // Only the downloaded bytes can distinguish an unnamed JPEG from a PNG.
+      ext = 'ysimage'
     }
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(url.href))
     const id = Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, '0')).join('')
@@ -148,7 +149,7 @@ export async function results(origin, kind, chosen) {
     list.push({
       id,
       ext,
-      label: list.length + 1 + ' · ' + dimensions + ' · ' + ext.toUpperCase(),
+      label: list.length + 1 + ' · ' + dimensions + ' · ' + (ext === 'ysimage' ? '이미지' : ext.toUpperCase()),
       ...(id === chosen ? { url: url.href } : {}),
     })
     if (list.length === 80) break

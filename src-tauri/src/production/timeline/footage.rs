@@ -167,19 +167,59 @@ impl Backend {
  })
     }
 }
-pub(super) fn frame(
+pub(super) fn frame_path(
     db: &Connection,
     w: &Workspace,
     project: &str,
     name: &str,
     hash: &str,
     index: u32,
-) -> Res<Value> {
+) -> Res<PathBuf> {
     if index >= 14400 || !digest(hash) {
         return Err(DENIED.into());
     }
     let (rel, file) = path(db, w, project, name)?;
     unused(db, project, &rel, hash)?;
-    player::verified(&file, hash)?;
-    Ok(json!(asset_watcher::preview_at(&file, true, Some(index))?))
+    Ok(file)
+}
+
+pub(super) fn preview(
+    app: &AppHandle,
+    file: &Path,
+    hash: &str,
+    index: u32,
+    large: bool,
+) -> Res<Value> {
+    let (_file, before) = player::verified(file, hash)?;
+    let dir = tempfile::tempdir().map_err(msg)?;
+    let ctx = render::Job {
+        app,
+        dir: dir.path(),
+        stop: &std::sync::atomic::AtomicBool::new(false),
+    };
+    let mut cmd = ctx.encoder()?;
+    render::movie_input(&mut cmd, file);
+    cmd.args([
+        "-filter_complex",
+        &render::camera_filter(index, if large { 1280 } else { 384 }),
+        "-map",
+        "[still]",
+        "-frames:v",
+        "1",
+        "-threads",
+        "1",
+        "-c:v",
+        "png",
+        "-f",
+        "image2",
+        "frame%01d.png",
+    ]);
+    ctx.execute(&mut cmd, "촬영 원본의 프레임을 읽을 수 없습니다.")?;
+    if player::verified(file, hash)?.1 != before {
+        return Err(CHANGED.into());
+    }
+    Ok(json!(asset_watcher::preview(
+        &dir.path().join("frame1.png"),
+        large
+    )?))
 }

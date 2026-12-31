@@ -5,8 +5,7 @@ use tauri::{async_runtime::Mutex, State, Window};
 
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const MAX_BYTES: usize = 512 * 1024;
-const DOWNLOAD: &str = "https://github.com/datell1357/yeoreum-studio-releases/releases/download";
-const ENCODED_NAME: &str = "%EC%97%AC%EB%A6%84%EC%8A%A4%ED%8A%9C%EB%94%94%EC%98%A4";
+const DOWNLOAD: &str = "https://github.com/datell1357/yeoreum-studio/releases/download";
 
 #[derive(Deserialize)]
 struct Release {
@@ -85,27 +84,20 @@ fn validate(body: &str, current: &str) -> Result<Option<Download>, Status> {
     let version = tag.strip_prefix('v').unwrap_or(tag);
     let newer = version_numbers(version).ok_or(Status::Failed)?
         > version_numbers(current).ok_or(Status::Failed)?;
-    let suffix = format!("-{version}-macOS-arm64.zip");
-    let filename = format!("여름스튜디오{suffix}");
+    let filename = format!("Yeoreum-Studio-{version}-macOS-arm64.zip");
     let mut matches = release.assets.iter().filter(|asset| asset.name == filename);
     let asset = matches.next().ok_or(Status::Failed)?;
     if matches.next().is_some() || asset.state != "uploaded" || asset.size == 0 {
         return Err(Status::Failed);
     }
 
-    // URL 정규화 전에 원문을 대조한다. 한글 부분의 퍼센트 인코딩만 허용한다.
-    let prefix = format!("{DOWNLOAD}/{tag}/");
-    let name = asset
-        .browser_download_url
-        .strip_prefix(&prefix)
-        .and_then(|file| file.strip_suffix(&suffix))
-        .ok_or(Status::Failed)?;
-    if name != "여름스튜디오" && !name.eq_ignore_ascii_case(ENCODED_NAME) {
+    let url = format!("{DOWNLOAD}/{tag}/{filename}");
+    if asset.browser_download_url != url {
         return Err(Status::Failed);
     }
     Ok(newer.then(|| Download {
         version: version.to_owned(),
-        url: format!("{prefix}{ENCODED_NAME}{suffix}"),
+        url,
     }))
 }
 
@@ -133,8 +125,7 @@ fn apply_reply(saved: &mut Option<Download>, reply: Result<String, u16>) -> Chec
 async fn public_release() -> Result<String, u16> {
     use std::time::Duration;
 
-    const API: &str =
-        "https://api.github.com/repos/datell1357/yeoreum-studio-releases/releases/latest";
+    const API: &str = "https://api.github.com/repos/datell1357/yeoreum-studio/releases/latest";
     const NO_RESPONSE: u16 = 0;
     if crate::self_check() {
         return Err(NO_RESPONSE);
@@ -236,12 +227,12 @@ mod tests {
 
     fn release(tag: &str) -> Value {
         let version = tag.strip_prefix('v').unwrap_or(tag);
-        let name = format!("여름스튜디오-{version}-macOS-arm64.zip");
+        let name = format!("Yeoreum-Studio-{version}-macOS-arm64.zip");
         json!({
             "tag_name": tag, "draft": false, "prerelease": false,
             "assets": [{
                 "name": name, "state": "uploaded", "size": 1024,
-                "browser_download_url": format!("https://github.com/datell1357/yeoreum-studio-releases/releases/download/{tag}/{name}")
+                "browser_download_url": format!("https://github.com/datell1357/yeoreum-studio/releases/download/{tag}/{name}")
             }]
         })
     }
@@ -249,14 +240,13 @@ mod tests {
     #[test]
     fn compares_numeric_components_and_accepts_both_tag_forms() {
         for tag in ["v0.17.10", "0.17.10"] {
-            let mut data = release(tag);
-            let raw = data["assets"][0]["browser_download_url"].as_str().unwrap();
-            let encoded = reqwest::Url::parse(raw).unwrap().to_string();
-            let item = validate(&data.to_string(), "0.17.9").unwrap().unwrap();
+            let body = release(tag).to_string();
+            let item = validate(&body, "0.17.9").unwrap().unwrap();
             assert_eq!(item.version, "0.17.10");
-            assert_eq!(item.url, encoded);
-            data["assets"][0]["browser_download_url"] = json!(encoded);
-            let body = data.to_string();
+            assert_eq!(
+                item.url,
+                format!("{DOWNLOAD}/{tag}/Yeoreum-Studio-0.17.10-macOS-arm64.zip")
+            );
             assert!(validate(&body, "0.9.99").unwrap().is_some());
             assert!(validate(&body, "0.17.10").unwrap().is_none());
             assert!(validate(&body, "1.0.0").unwrap().is_none());
@@ -310,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_every_change_outside_the_encoded_korean_name() {
+    fn rejects_changes_to_the_exact_download_url() {
         let mut data = release("v0.17.2");
         let url = data["assets"][0]["browser_download_url"]
             .as_str()
@@ -322,10 +312,10 @@ mod tests {
             ("github.com", "user@github.com"),
             ("github.com", "github.com:443"),
             ("datell1357", "other"),
-            ("studio-releases", "studio"),
+            ("yeoreum-studio", "yeoreum-studio-releases"),
             ("/v0.17.2/", "/0.17.2/"),
             ("/v0.17.2/", "/other/../v0.17.2/"),
-            ("여름스튜디오", "%2F여름스튜디오"),
+            ("Yeoreum-Studio", "%2FYeoreum-Studio"),
             ("-0.17.2-", "-0.17.3-"),
             ("arm64", "x64"),
             (".zip", ".zip?x"),

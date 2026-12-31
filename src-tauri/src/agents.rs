@@ -19,6 +19,7 @@ pub const STOPPED: &str = "요청을 중지했습니다.";
 pub const TOO_LONG: &str = "응답이 1MB를 넘어 중지했습니다.";
 pub const CLI: [&str; 4] = ["claude", "codex", "gemini", "agy"];
 pub const API: [&str; 3] = ["anthropic", "openai", "google"];
+const BASE_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
 #[derive(Default, Clone)]
 pub struct Turns(Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>);
@@ -274,6 +275,42 @@ pub(crate) fn terminate(child: &mut Child) {
         let _ = child.wait();
     }
 }
+
+// npm launchers can be symlinks. Keep only their selected nvm bin for /usr/bin/env node.
+fn nvm_path(cli: &Path, home: &Path) -> Option<std::ffi::OsString> {
+    use std::os::unix::fs::MetadataExt;
+
+    let bin = cli.parent()?;
+    let relative = bin
+        .strip_prefix(home.join(".nvm/versions/node"))
+        .ok()?
+        .to_str()?;
+    if !home.is_absolute()
+        || !regex::Regex::new(r"\Av[0-9]+\.[0-9]+\.[0-9]+/bin\z")
+            .ok()?
+            .is_match(relative)
+    {
+        return None;
+    }
+    let owner = home.metadata().ok()?.uid();
+    for dir in bin.ancestors().take_while(|dir| dir.starts_with(home)) {
+        let meta = dir.symlink_metadata().ok()?;
+        if !meta.is_dir() || meta.uid() != owner || meta.mode() & 0o022 != 0 {
+            return None;
+        }
+    }
+    let node = bin.join("node").symlink_metadata().ok()?;
+    if !node.is_file()
+        || node.uid() != owner
+        || node.mode() & 0o100 == 0
+        || node.mode() & 0o022 != 0
+    {
+        return None;
+    }
+    std::env::join_paths(std::iter::once(bin.to_owned()).chain(std::env::split_paths(BASE_PATH)))
+        .ok()
+}
+
 pub(crate) fn run(
     path: &Path,
     args: &[&str],
@@ -288,12 +325,12 @@ pub(crate) fn run(
         .prefix("studio-run-")
         .tempdir()
         .map_err(|_| "임시 폴더를 만들 수 없습니다.")?;
+    let search_path = std::env::var_os("HOME")
+        .and_then(|home| nvm_path(path, Path::new(&home)))
+        .unwrap_or_else(|| BASE_PATH.into());
     let mut cmd = Command::new(path);
     cmd.env_clear()
-        .env(
-            "PATH",
-            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        )
+        .env("PATH", search_path)
         .env("LANG", "en_US.UTF-8")
         .current_dir(dir.path());
     for k in ["HOME", "USER", "TMPDIR"] {
@@ -369,6 +406,52 @@ pub(crate) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn env_node_uses_only_the_selected_nvm_bin() {
+        use std::{
+            fs,
+            os::unix::fs::{symlink, DirBuilderExt, PermissionsExt},
+        };
+
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join(".nvm/versions/node/v22.13.1/bin");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o755)
+            .create(&bin)
+            .unwrap();
+        let cli = bin.join("codex");
+        let script = home.path().join("cli.js");
+        fs::write(&script, "#!/usr/bin/env node\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&script, &cli).unwrap();
+        assert!(nvm_path(&cli, home.path()).is_none());
+
+        let node = bin.join("node");
+        fs::write(&node, "#!/bin/sh\nprintf 'selected'\n").unwrap();
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = nvm_path(&cli, home.path()).unwrap();
+        assert_eq!(
+            path,
+            std::ffi::OsString::from(format!("{}:{BASE_PATH}", bin.display()))
+        );
+        let output = Command::new(&cli)
+            .env_clear()
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"selected");
+
+        let alias = home.path().join(".nvm/versions/node/v20.0.0");
+        symlink(bin.parent().unwrap(), &alias).unwrap();
+        assert!(nvm_path(&alias.join("bin/codex"), home.path()).is_none());
+        assert!(nvm_path(&cli, &bin).is_none());
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(nvm_path(&cli, home.path()).is_none());
+    }
+
     #[test]
     fn vision_accepts_only_one_completed_result() {
         let init = json!({"type":"system","subtype":"init"});

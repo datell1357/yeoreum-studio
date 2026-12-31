@@ -214,6 +214,12 @@ fn fit(w: u32, h: u32) -> String {
     format!(",scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1")
 }
 
+pub(super) fn camera_filter(index: u32, side: u32) -> String {
+    // Select one absolute edit frame after the same rate conversion as picture().
+    let frame = source_filter(0, index, index + 1);
+    format!("{frame}{}[still]", fit(side, side))
+}
+
 fn picture(part: &Part, input: usize, output: Output) -> String {
     let Output { w, h, .. } = output;
     let clip = part.clip;
@@ -530,6 +536,40 @@ mod tests {
             .collect();
         serde_json::from_value(json!({"clips":clips,"aspect":"16:9","size":480,"burn":true}))
             .unwrap()
+    }
+
+    #[test]
+    fn camera_preview_selects_one_edit_frame_for_integer_and_fractional_rates() {
+        let dir = tempfile::tempdir().unwrap();
+        // Every 4x4 gray frame carries its source index. At edit frame 102
+        // the 30 and 30000/1001 clocks fall on opposite sides of a rounding boundary.
+        let frames: Vec<u8> = (0..130).flat_map(|i| [i; 16]).collect();
+        fs::write(dir.path().join("input.raw"), frames).unwrap();
+        for (rate, expected) in [("24", 102u8), ("30", 128), ("30000/1001", 127)] {
+            let status = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("media/ffmpeg"))
+                .current_dir(dir.path())
+                .env_remove("FFREPORT")
+                .args(["-v", "error", "-nostdin", "-cpucount", "1"])
+                .args([
+                    "-f",
+                    "rawvideo",
+                    "-pixel_format",
+                    "gray",
+                    "-video_size",
+                    "4x4",
+                ])
+                .args(["-framerate", rate, "-i", "input.raw"])
+                .args(["-filter_complex", &camera_filter(102, 4), "-map", "[still]"])
+                .args(["-f", "rawvideo", "-pix_fmt", "gray", "-y", "out.raw"])
+                .status()
+                .unwrap();
+            assert!(status.success(), "{rate}");
+            assert_eq!(
+                fs::read(dir.path().join("out.raw")).unwrap(),
+                [expected; 16],
+                "{rate}"
+            );
+        }
     }
 
     #[test]

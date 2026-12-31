@@ -28,7 +28,7 @@ impl Ticket {
     pub fn issue(app: &AppHandle, kind: &str, ext: String) -> Res<Self> {
         if !matches!(
             (kind, ext.as_str()),
-            ("video", "mp4") | ("image", "png" | "jpg" | "jpeg")
+            ("video", "mp4") | ("image", "png" | "jpg" | "jpeg" | "ysimage")
         ) {
             return Err(DENIED.into());
         }
@@ -45,7 +45,7 @@ impl Ticket {
             download: None,
         })
     }
-    fn completed(&self, download: u64, bytes: u64) -> Res<PathBuf> {
+    fn completed(&self, download: u64, bytes: u64) -> Res<(PathBuf, &str)> {
         if Some(download) != self.download
             || bytes == 0
             || !(0..600_000).contains(&(now() - self.started))
@@ -53,7 +53,8 @@ impl Ticket {
             return Err(DENIED.into());
         }
         let path = resolve(&self.dir, &self.file)?;
-        let meta = knowledge::file(&path)?.metadata().map_err(msg)?;
+        let mut file = knowledge::file(&path)?;
+        let meta = file.metadata().map_err(msg)?;
         if meta.len() != bytes
             || storage::millis(meta.created().map_err(msg)?) < self.started - 1000
         {
@@ -67,7 +68,15 @@ impl Ticket {
                 return Err(FAILED.into());
             }
         }
-        Ok(path)
+        // Only an untyped image ticket may infer its format. Explicit names stay strict.
+        let ext = if self.ext == "ysimage" {
+            let mut header = [0; 8];
+            file.read_exact(&mut header).map_err(msg)?;
+            media::image_ext(&header)?
+        } else {
+            self.ext.as_str()
+        };
+        Ok((path, ext))
     }
 }
 pub(in crate::production) fn move_new(source: &Path, dest: &Path, hash: &str) -> Res<()> {
@@ -116,8 +125,8 @@ pub(super) fn accept(
 ) -> Res<Value> {
     let project = &job.project;
     let ticket = job.ticket.as_ref().ok_or(DENIED)?;
-    let src = ticket.completed(download, bytes)?;
-    let info = media::inspect(app, &src, &ticket.ext)?;
+    let (src, ext) = ticket.completed(download, bytes)?;
+    let info = media::inspect(app, &src, ext)?;
     if job.kind != info.kind || inbox(app)? != ticket.dir {
         return Err(DENIED.into());
     }
@@ -132,13 +141,7 @@ pub(super) fn accept(
             job.category,
         )
     };
-    let file = format!(
-        "{}_{}_{}.{}",
-        category,
-        job.platform,
-        &uid()[..12],
-        ticket.ext
-    );
+    let file = format!("{}_{}_{}.{ext}", category, job.platform, &uid()[..12]);
     let path = resolve(&dir, &file)?;
     let rel = knowledge::path_text(path.strip_prefix(root).map_err(|_| DENIED)?);
     move_new(&src, &path, &info.hash)?;
@@ -175,6 +178,25 @@ pub(super) fn accept(
 mod tests {
     use super::*;
     #[test]
+    fn unnamed_image_ticket_uses_only_png_or_jpeg_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = Ticket {
+            file: "ticket.ysimage".into(),
+            ext: "ysimage".into(),
+            dir: tmp.path().canonicalize().unwrap(),
+            started: now(),
+            download: Some(42),
+        };
+        let path = t.dir.join(&t.file);
+        fs::write(&path, b"\xff\xd8\xff\xe0\0\x10JF").unwrap();
+        assert_eq!(t.completed(42, 8).unwrap().1, "jpg");
+        fs::write(&path, b"\x89PNG\r\n\x1a\n").unwrap();
+        assert_eq!(t.completed(42, 8).unwrap().1, "png");
+        fs::write(&path, b"GIF89a\0\0").unwrap();
+        assert!(t.completed(42, 8).is_err());
+    }
+
+    #[test]
     fn ticket_refuses_unrelated_partial_expired_linked_and_overwrite() {
         let tmp = tempfile::Builder::new()
             .prefix("receipt-")
@@ -209,7 +231,7 @@ mod tests {
         assert!(t.completed(41, 3).is_err());
         fs::remove_file(link).unwrap();
         let dst = dir.join("destination");
-        move_new(&t.completed(41, 3).unwrap(), &dst, &hash).unwrap();
+        move_new(&t.completed(41, 3).unwrap().0, &dst, &hash).unwrap();
         assert!(!file.exists());
         assert_eq!(file_hash(&dst).unwrap(), hash);
         std::os::unix::fs::symlink(&dst, &file).unwrap();

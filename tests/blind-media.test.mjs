@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { spawnSync } from 'node:child_process'
 import {
-  appendFileSync, existsSync, lstatSync, mkdtempDisposableSync, readFileSync, readdirSync,
+  appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempDisposableSync, readFileSync, readdirSync,
   symlinkSync, writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
@@ -51,6 +51,7 @@ function fixture(sound) {
 }
 
 function sandbox(t) {
+  mkdirSync('_검수', { recursive: true })
   const own = mkdtempDisposableSync('_검수/blind-unit-')
   t.after(() => own.remove())
   const plan = template()

@@ -53,13 +53,11 @@ pub fn release_fixture() -> Result<String, u16> {
         ),
         _ => return Err(404),
     };
-    let name = format!("여름스튜디오-{version}-macOS-arm64.zip");
-    let encoded =
-        format!("%EC%97%AC%EB%A6%84%EC%8A%A4%ED%8A%9C%EB%94%94%EC%98%A4-{version}-macOS-arm64.zip");
+    let name = format!("Yeoreum-Studio-{version}-macOS-arm64.zip");
     Ok(json!({
         "tag_name":format!("v{version}"), "draft":false, "prerelease":false,
         "assets":[{"name":name, "state":"uploaded","size":10485760,
-        "browser_download_url":format!("https://github.com/datell1357/yeoreum-studio-releases/releases/download/v{version}/{encoded}")}]
+        "browser_download_url":format!("https://github.com/datell1357/yeoreum-studio/releases/download/v{version}/{name}")}]
     }).to_string())
 }
 pub fn record_update(url: &str) -> Res<()> {

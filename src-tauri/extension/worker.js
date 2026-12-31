@@ -136,7 +136,8 @@ async function onMessage(request) {
     if (!selected?.url) fail('선택한 결과가 바뀌었습니다. 목록을 새로 고치세요.')
     const tab = job.tab
     const ticket = await send(job, 'ticket', { tab, ext: selected.ext })
-    if (!/^Yeoreum-[a-f0-9-]{36}\.(mp4|png|jpg|jpeg)$/.test(ticket.file)) fail(blocked)
+    const name = /^Yeoreum-[a-f0-9-]{36}\.(mp4|png|jpg|jpeg|ysimage)$/.exec(ticket.file)
+    if (!name || name[1] !== selected.ext) fail(blocked)
     try {
       const id = await chrome.downloads.download({
         url: selected.url,
