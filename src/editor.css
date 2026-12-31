@@ -1,0 +1,232 @@
+.editor {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  height: 100%;
+  min-height: 508px;
+  padding: 16px 24px 0;
+  max-width: 1280px;
+  margin: auto;
+}
+.editor-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.breadcrumb {
+  color: var(--muted);
+  font-size: 13px;
+  gap: 8px;
+}
+.breadcrumb button {
+  height: 24px;
+  color: var(--soft);
+}
+.breadcrumb button:hover,
+.editor-foot button:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.back-project {
+  margin-left: auto;
+  max-width: 50%;
+  display: block;
+}
+.document-title {
+  min-height: 40px;
+}
+.document-title h1 {
+  font-size: 24px;
+}
+.doc-switch {
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.doc-tabs {
+  overflow-x: auto;
+  gap: 4px;
+  flex: 1;
+  height: 40px;
+  scrollbar-width: thin;
+}
+.doc-tabs button {
+  min-width: 64px;
+  max-width: 176px;
+  flex: none;
+  height: 32px;
+  padding-inline: 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.doc-tabs button:hover,
+.doc-tabs [aria-pressed='true'] {
+  background: var(--raised);
+  color: var(--ink);
+}
+.doc-tabs button:focus-visible {
+  outline-offset: -2px;
+}
+.progress-card {
+  display: grid;
+  gap: 12px;
+}
+.progress-summary,
+.doc-actions,
+.doc-actions button,
+.conflict {
+  display: flex;
+  align-items: center;
+}
+.progress-summary {
+  gap: 16px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.progress-summary strong {
+  color: var(--soft);
+  font-size: 14px;
+}
+.doc-actions {
+  gap: 8px;
+}
+.doc-actions button {
+  padding-inline: 16px;
+  height: 48px;
+  flex: 1;
+  justify-content: flex-start;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  font-weight: 550;
+  font-size: 13px;
+}
+.doc-actions button:hover {
+  background: var(--hover);
+  border-color: var(--stroke);
+}
+.doc-actions button svg {
+  color: var(--muted);
+}
+.doc-actions button svg:last-child {
+  margin-left: auto;
+}
+.conflict {
+  padding: 8px 12px;
+  gap: 8px;
+  font-size: 13px;
+  color: #ffd293;
+  border: 1px solid #624733;
+  background: #352c23;
+  border-radius: 8px;
+}
+.conflict .btn {
+  color: var(--ink);
+  font-size: 12px;
+}
+.conflict [aria-pressed='true'] {
+  border-color: var(--action);
+}
+.paper {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1;
+  min-height: 180px;
+  gap: 8px;
+}
+.paper.split {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.writing-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  overflow: hidden;
+}
+.writing-pane:focus-within {
+  border-color: #4f5b70;
+}
+.paper-bar {
+  flex: none;
+  height: 40px;
+  justify-content: space-between;
+  color: var(--soft);
+  background: var(--well);
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  padding: 0 16px;
+}
+.paper-bar > .row {
+  gap: 4px;
+  white-space: nowrap;
+}
+.writing-pane > textarea,
+.writing-pane > textarea:focus {
+  flex: 1;
+  width: 100%;
+  resize: none;
+  border: 0;
+  outline: none;
+  box-shadow: none;
+  border-radius: 0;
+  background: transparent;
+  line-height: 1.85;
+  font-size: 15px;
+  letter-spacing: -0.012em;
+  color: var(--ink);
+  padding: 24px clamp(24px, 5cqw, 72px);
+  tab-size: 2;
+}
+.split .writing-pane textarea,
+.writing-pane textarea.code-text {
+  padding: 16px 24px;
+}
+.writing-pane textarea.code-text {
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.75;
+}
+.external-pane {
+  background: var(--well);
+}
+.editor-foot {
+  margin-top: -16px;
+  height: 40px;
+  color: var(--muted);
+  font-size: 12px;
+  gap: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.editor-foot button {
+  font-size: 12px;
+  gap: 6px;
+}
+@media (max-height: 695px) {
+  .editor,
+  .editor-head,
+  .progress-card {
+    gap: 8px;
+  }
+  .editor {
+    padding-top: 8px;
+  }
+  .editor-foot {
+    margin-top: -8px;
+    height: 32px;
+  }
+  .doc-actions button {
+    height: 40px;
+  }
+}
+@container (max-width:799px) {
+  .editor {
+    padding-inline: 16px;
+  }
+  .conflict .btn {
+    padding-inline: 8px;
+  }
+}

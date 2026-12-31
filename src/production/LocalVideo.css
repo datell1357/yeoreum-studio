@@ -1,0 +1,20 @@
+.local-video {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.local-video .p-text,
+.local-video .connect-result {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.local-video .connect-result small {
+  user-select: text;
+  -webkit-user-select: text;
+  line-height: 1.5;
+}
+.local-video select {
+  text-overflow: ellipsis;
+}

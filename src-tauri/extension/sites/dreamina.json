@@ -1,0 +1,12 @@
+{
+  "name": "Dreamina",
+  "origin": "https://dreamina.capcut.com",
+  "fields": [
+    "[data-testid*=prompt i] [contenteditable=true], textarea[placeholder*=describe i]",
+    "textarea[data-testid*=prompt i], textarea[placeholder*=prompt i], textarea[placeholder*=설명], textarea[placeholder*=프롬프트], textarea[aria-label*=prompt i], [contenteditable=true][aria-label*=prompt i], [contenteditable=true][aria-label*=프롬프트], [contenteditable=true][data-placeholder*=prompt i]"
+  ],
+  "files": [
+    "input[type=file][accept*=image i], input[type=file][accept*=video i]",
+    "input[type=file]"
+  ]
+}

@@ -1,0 +1,47 @@
+pack_id: starter
+pack_name: 제작 기본 규칙
+version: "1.0"
+description: 기획 원고, 모델 가이드, 참조 파일과 캔버스를 점검합니다.
+enabled: true
+rules:
+  - id: DRAFT_NOTES
+    title: 미정 문구 확인
+    severity: soft
+    override_policy: forbidden
+    scope: { steps: [1, 4] }
+    check:
+      engine: deterministic
+      op: regex_forbid
+      params: { pattern: '(?i)\[(TODO|미정|나중에 작성)\]', replacement: '' }
+    message: 대괄호로 남긴 메모를 정리하세요.
+    auto_fix_hint: 미정 표시만 삭제하고 확정한 문장은 그대로 둡니다.
+    source_wiki: playbooks/제작_핵심_규칙.md
+  - id: GUIDE_READ
+    title: 목표 모델 가이드 선독
+    severity: soft
+    override_policy: forbidden
+    scope: { steps: [2, 3, 4, 5] }
+    check: { engine: deterministic, op: required_wiki_read, params: { model_guide: true } }
+    message: 목표 모델의 공식 가이드를 먼저 연결하세요.
+    source_wiki: guides/모델_가이드_안내.md
+  - id: ORIGINAL_ASSETS
+    title: 원본 에셋 참조
+    severity: hard
+    override_policy: forbidden
+    scope: { steps: [1, 2, 3, 4, 5, 6] }
+    check: { engine: deterministic, op: asset_ssot_only, params: {} }
+    message: 에셋 폴더에서 원본 파일을 선택하세요.
+  - id: BOARD_LAYOUT
+    title: 5열 캔버스 정렬
+    severity: hard
+    override_policy: forbidden
+    scope: { steps: [4] }
+    check: { engine: deterministic, op: canvas_geometry_valid, params: {} }
+    message: 겹치거나 연결되지 않은 노드와 역방향 연결을 확인하세요.
+  - id: CREATIVE_HISTORY
+    title: 소명용 기록 확인
+    severity: soft
+    override_policy: forbidden
+    scope: { steps: [6] }
+    check: { engine: deterministic, op: param_eq, params: { key: has_audit, value: true } }
+    message: 제작 기록을 확인하세요.

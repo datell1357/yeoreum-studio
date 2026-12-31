@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <title>여름스튜디오</title>
+    <link rel="stylesheet" href="popup.css" />
+    <script defer src="popup.js"></script>
+  </head>
+  <body>
+    <header><strong>여름스튜디오</strong><span id="service">브라우저 연결</span></header>
+    <main>
+      <h1 id="title">앱 연결</h1>
+      <p id="description"></p>
+      <label id="link"
+        >일회용 코드<input
+          type="password"
+          id="code"
+          spellcheck="false"
+          autocomplete="off"
+          maxlength="38"
+          placeholder="앱에서 복사한 코드를 붙여 넣으세요"
+      /></label>
+      <label id="pick" hidden
+        ><span id="caption"></span
+        ><select id="choice"></select
+      ></label>
+      <p role="alert" id="error"></p>
+      <button id="primary" disabled>연결하기</button>
+    </main>
+    <footer><button id="refresh">새로 고침</button><button id="reset">연결 종료</button></footer>
+  </body>
+</html>

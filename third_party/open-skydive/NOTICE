@@ -1,0 +1,9 @@
+Open Skydive · MIT
+https://github.com/falcons-eyes/open-skydive
+Commit 8ba97fd722d5d7a7518e1f6e98bb27b328caf50b
+mac/Sources/SkydiveMac/VoiceInput.swift
+Source blob c2498ac86bccd4e973766391bf675a689157e749
+Upstream modifications restrict recognition to on-device processing, serialize
+recognition and timeout callbacks on the main queue and ignore late results. The endpoint timer now waits for quiet audio.
+Errors and duration limits discard incomplete speech before automatic dispatch.
+The desktop-control agent and server components are not included.
