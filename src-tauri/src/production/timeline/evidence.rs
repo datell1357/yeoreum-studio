@@ -154,19 +154,30 @@ pub(super) fn write(
         let (locked,scores,how,parent):(i64,String,String,Option<String>)=db.query_row(
                 "SELECT locked_at,qa_scores_json,lineage_kind,parent_take_id FROM takes WHERE id=? AND is_locked=1",
                 [id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(msg)?;
-        models.push(json!({"take":id,"platform":s.platform,"model":s.model,"route":s.adapter,"width":s.width,
-                "height":s.height,"lineage":how,"parent":parent,"lockedAt":locked,"review":serde_json::from_str::<Value>(&scores).map_err(msg)?}));
+        let review: Value = serde_json::from_str(&scores).map_err(msg)?;
         let preview = &s.take.report["preview"];
-        let staged = history
-            .iter()
-            .any(|r| r["kind"] == "previs_staged" && r["hash"] == preview["digest"]);
+        let standalone = review["range"]["choice"] == "standalone";
+        if standalone != preview.is_null() {
+            return Err("발행 당시 프리비즈와 잠근 검수 방식이 다릅니다.".into());
+        }
+        models.push(json!({"take":id,"platform":s.platform,"model":s.model,"route":s.adapter,"width":s.width,
+                "height":s.height,"lineage":how,"parent":parent,"lockedAt":locked,"review":review}));
         let mut sheets = vec![];
         for r in items(&s.take.refs)? {
             sheets.push(json!({"name":r["name"],"role":r["role"],"file":r["rel"],"sha256":r["hash"],
                     "approved":r["approved"],"recorded":history.iter().any(|e|e["kind"]=="sheet_approved"&&e["hash"]==r["hash"]&&e["target"]==r["id"])}))
         }
-        refs.push(json!({"take":id,"sheets":sheets,"previs":{"file":preview["file"],"sha256":preview["digest"],
-                "frames":preview["frames"],"recorded":staged},"proof":s.proof}));
+        let mut source = json!({"take":id,"sheets":sheets,"previs":null,"proof":s.proof});
+        if standalone {
+            source["reviewMode"] = json!("standalone");
+        } else {
+            let staged = history
+                .iter()
+                .any(|r| r["kind"] == "previs_staged" && r["hash"] == preview["digest"]);
+            source["previs"] = json!({"file":preview["file"],"sha256":preview["digest"],
+                "frames":preview["frames"],"recorded":staged});
+        }
+        refs.push(source);
     }
     write_json(
         dir,
@@ -194,8 +205,27 @@ pub(super) fn write(
             "mcp_cli" => "공식 도구",
             _ => "경로 미확인",
         };
-        writeln!(md,"### {} · {}\n\n- {} · {} · {}\n- 시트 {}건 · 프리비즈 {}프레임\n- 검수 후 잠금 · 원본 SHA-256 {}\n",
-            field(&s.label),field(&t.code),field(&s.platform),field(&s.model),route,sheet_count,preview["frames"],t.hash).map_err(msg)?;
+        let review = if preview.is_null() {
+            format!(
+                "결과 영상 단독 검수 · 프리비즈 없음 · 사용 가능 구간 {}~{}프레임(끝 제외)",
+                s.first, s.frames
+            )
+        } else {
+            format!("프리비즈 {}프레임", preview["frames"])
+        };
+        writeln!(
+            md,
+            "### {} · {}\n\n- {} · {} · {}\n- 시트 {}건 · {}\n- 검수 후 잠금 · 원본 SHA-256 {}\n",
+            field(&s.label),
+            field(&t.code),
+            field(&s.platform),
+            field(&s.model),
+            route,
+            sheet_count,
+            review,
+            t.hash
+        )
+        .map_err(msg)?;
         let mut next = Some(t.version.clone());
         while let Some(version) = next.take() {
             if !used.insert(version.clone()) {

@@ -87,7 +87,8 @@ impl Evidence {
             || meta["hash"] != t.hash
             || meta["blocking"] != t.report["blocking"]
             || (t.kind == "video"
-                && (meta["preview"] != preview["digest"]
+                && ((self.bounds.common == 0) != preview.is_null()
+                    || meta["preview"] != preview["digest"]
                     || (!preview.is_null()
                         && (preview["scene"] != t.scene
                             || preview["frames"] != meta["left"]
@@ -129,7 +130,7 @@ impl Evidence {
     // The mutable proof cache alone cannot grant access to any frames.
     fn approval(&self, db: &Connection, root: &Path, project: &str, t: &Take) -> Res<(u32, Value)> {
         self.matches(t)?;
-        if t.status != "passed" || (t.kind == "video" && self.meta["left"] == 0) {
+        if t.status != "passed" {
             return Err(NO_REVIEW.into());
         }
         let (review_id, raw, hash, scores, at): (i64, String, String, String, Option<i64>) = db
@@ -183,10 +184,16 @@ impl Evidence {
         if expected != scores {
             return Err(INVALID_PROOF.into());
         }
-        let end = self
-            .bounds
-            .approved_end(&self.meta, &self.hashes, scores.get("range"))?;
-        if end > self.bounds.common {
+        let end = if t.kind == "image" {
+            if scores.get("range").is_some() {
+                return Err(INVALID_PROOF.into());
+            }
+            1
+        } else {
+            self.bounds
+                .approved_end(&self.meta, &self.hashes, scores.get("range"))?
+        };
+        if t.kind == "video" && end > self.bounds.common {
             let last = resolve(&self.dir, &format!("b{:05}.png", end - 1))?;
             if ws::sha(&read_blob(&last, 2 << 20)?) != scores["range"]["last"]["hash"] {
                 return Err(INVALID_PROOF.into());
@@ -281,8 +288,13 @@ pub(super) fn lock_approval(
 ) -> Res<Value> {
     let evidence = checked_proof(db, w, project, t, None)?;
     let (_, approval) = evidence.approval(db, &w.locate(db, Some(project))?, project, t)?;
-    if evidence.bounds.right > evidence.bounds.common && expected.is_none() {
-        return Err(range::NO_CHOICE.into());
+    if t.kind == "video" && evidence.bounds.right > evidence.bounds.common && expected.is_none() {
+        return Err(if evidence.bounds.common == 0 {
+            NO_REVIEW
+        } else {
+            range::NO_CHOICE
+        }
+        .into());
     }
     if expected.is_some_and(|id| approval["range"]["id"] != id) {
         return Err(CHANGED.into());
@@ -480,7 +492,7 @@ pub(super) fn images(
             return Err(INVALID.into());
         }
         let image = |track| media::image(&evidence.dir, track, i, &evidence.hashes);
-        let left = if strip || i >= evidence.bounds.common as usize || evidence.meta["left"] == 0 {
+        let left = if strip || i >= evidence.bounds.common as usize {
             Value::Null
         } else {
             image("a")?
@@ -490,7 +502,7 @@ pub(super) fn images(
             let t = Take::get(db, w, project, id)?;
             evidence.matches(&t)?;
             t.verify()?;
-            if !t.locked {
+            if t.kind == "video" && !t.locked {
                 pair["endReceipt"] = json!(range::issue(db, project, &evidence.meta)?);
             }
         }
@@ -534,9 +546,6 @@ pub(super) fn record(
         .any(|n| n.frame >= count || n.text.trim().is_empty() || n.text.chars().count() > 300)
     {
         return Err("메모 시각과 내용을 확인하세요.".into());
-    }
-    if v.status == "passed" && t.kind == "video" && meta["left"] == 0 {
-        return Err("채택하려면 촬영본이 연결된 발행판이 필요합니다.".into());
     }
     let animated = w.project(project)?.genre.contains("애니메이션");
     if v.status == "passed" && (animated || s.animation.is_some()) && s.animation != Some([true; 5])
