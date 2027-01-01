@@ -4,7 +4,7 @@ import type { Take } from './production'
 export type Choice = 'include' | 'exclude'
 type SavedRange = {
   id: string
-  choice: Choice | 'common'
+  choice: Choice | 'common' | 'standalone'
   common: number
   right: number
   end: number
@@ -19,6 +19,7 @@ export type ReviewProof = Proof & { needsReview?: boolean }
 export function savedRange(take: Take, version: string, meta: ReviewProof | null) {
   const scores = take.scores as { proof?: string; range?: SavedRange } | null
   const range = scores?.range
+  const standalone = take.kind === 'video' && meta?.left === 0
   if (
     !range?.id ||
     !meta ||
@@ -30,12 +31,14 @@ export function savedRange(take: Take, version: string, meta: ReviewProof | null
     range.hash !== take.hash ||
     range.hash !== meta.hash ||
     range.version !== version ||
-    range.common !== meta.count ||
+    range.common !== (standalone ? 0 : meta.count) ||
     range.right !== meta.right ||
-    (meta.right === meta.count
-      ? range.choice !== 'common'
-      : range.choice !== 'include' && range.choice !== 'exclude') ||
-    (range.choice === 'include' &&
+    (standalone
+      ? range.choice !== 'standalone' || meta.count !== meta.right
+      : meta.right === meta.count
+        ? range.choice !== 'common'
+        : range.choice !== 'include' && range.choice !== 'exclude') ||
+    ((standalone || range.choice === 'include') &&
       (range.last?.frame !== meta.right - 1 || !/^[0-9a-f]{64}$/.test(range.last.hash))) ||
     range.end !== (range.choice === 'include' ? meta.right : meta.count)
   )
@@ -44,7 +47,12 @@ export function savedRange(take: Take, version: string, meta: ReviewProof | null
 }
 
 export function tailRequest(meta: Proof, choice: Choice | null, receipt: string | null) {
-  if (meta.right <= meta.count || !meta.left) return null
+  if (meta.left === 0) {
+    return meta.right === meta.count && !choice && receipt
+      ? { choice: 'standalone', frame: meta.right - 1, receipt }
+      : null
+  }
+  if (meta.right <= meta.count) return null
   if (choice === 'exclude') return { choice }
   if (choice === 'include' && receipt) return { choice, frame: meta.right - 1, receipt }
   return null
@@ -63,6 +71,8 @@ export function usage(first: number, end: number) {
 
 // Never prefetch the unpaired last frame. It must be the actual playback or seek target.
 export function readLimit(meta: Proof, target: number) {
-  if (meta.right === meta.count || target === meta.right - 1) return meta.right
+  if (target === meta.right - 1) return meta.right
+  if (meta.left === 0) return meta.right - 1
+  if (meta.right === meta.count) return meta.right
   return target < meta.count ? meta.count : meta.right - 1
 }

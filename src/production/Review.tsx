@@ -61,9 +61,11 @@ function Inspection({ subject, changed, controller, inspected }: {
   const [selection, selectRegion] = useState<Selection | null>(null)
   const locked = take.locked
   const hasTail = !!meta && meta.right > meta.count
+  const standalone = take.kind === 'video' && meta?.left === 0
+  const needsRange = hasTail || standalone
   const first = firstUsable(version.model)
   const saved = savedRange(take, version.id, meta)
-  const tail = meta && status === 'passed' ? tailRequest(meta, choice, endReceipt) : null
+  const tail = meta && needsRange && status === 'passed' ? tailRequest(meta, choice, endReceipt) : null
   const savedEnd = saved?.end ?? meta?.count ?? 0
   const stale =
     !!meta &&
@@ -72,7 +74,7 @@ function Inspection({ subject, changed, controller, inspected }: {
   const parent = versions.flatMap((v) => v.results).find((t) => t.id === take.parent)
   const scale = Object.keys(scoreLabels) as (keyof typeof scoreLabels)[]
   const canPass =
-    (take.kind === 'image' || !!meta?.left) && (!scores.animation || scores.animation.every(Boolean))
+    !!meta && (!standalone || !!endReceipt) && (!scores.animation || scores.animation.every(Boolean))
   const unsaved =
     (choice !== null && status === 'passed') ||
     stale ||
@@ -89,7 +91,7 @@ function Inspection({ subject, changed, controller, inspected }: {
     !!meta &&
     status !== 'pending' &&
     scale.every((k) => scores[k] > 0) &&
-    (status === 'passed' ? canPass && (!hasTail || !!tail) : !!scores.notes.length)
+    (status === 'passed' ? canPass && (!needsRange || !!tail) : !!scores.notes.length)
   useEffect(() => {
     let mounted = true
     inspected('')
@@ -159,7 +161,8 @@ function Inspection({ subject, changed, controller, inspected }: {
         ' · ' +
         take.hash.slice(0, 12) +
         '\n' +
-        (hasTail ? '사용 범위 ' + usage(first, savedEnd) + '\n' : '') +
+        (standalone ? '결과 영상 단독 검수\n' : '') +
+        (needsRange ? '사용 범위 ' + usage(first, savedEnd) + '\n' : '') +
         (locked
           ? '판정을 다시 변경할 수 있습니다. 잠금 해제 이력이 남습니다.'
           : '원본과 검수 자료를 다시 대조하고 판정을 잠급니다. 수정은 새 판에서 이어갈 수 있습니다.'),
@@ -214,7 +217,7 @@ function Inspection({ subject, changed, controller, inspected }: {
         </Empty>
       ) : meta ? (
         <ReviewPlayer
-          key={hasTail ? [meta.folder, locked, saved?.id, take.status].join('/') : meta.folder}
+          key={needsRange ? [meta.folder, locked, saved?.id, take.status].join('/') : meta.folder}
           subject={subject}
           meta={meta}
           control={controller}
@@ -239,7 +242,7 @@ function Inspection({ subject, changed, controller, inspected }: {
                   onClick={lock}
                   disabled={
                     !!busy ||
-                    (!locked && (!meta || take.status !== 'passed' || unsaved || (hasTail && !saved)))
+                    (!locked && (!meta || take.status !== 'passed' || unsaved || (needsRange && !saved)))
                   }
                 >
                   {locked ? <LockOpen size={14} /> : <Lock size={14} />}
@@ -288,11 +291,29 @@ function Inspection({ subject, changed, controller, inspected }: {
                   ))}
                 </div>
               )}
-              {meta && !meta.left && take.kind === 'video' && (
-                <p className="p-warn">프리비즈가 연결되지 않아 채택할 수 없습니다.</p>
-              )}
               {stale && <p className="p-warn">검수 자료가 달라졌습니다. 다시 판정하세요.</p>}
             </Group>
+            {standalone && (
+              <Group title="결과 영상 단독 검수" extra={<span>프리비즈 없음</span>}>
+                <div className="review-tail">
+                  {first > 0 && <small>Kling 4.5 · 앞 12프레임 제외</small>}
+                  <small>사용 범위 {usage(first, meta.right)}</small>
+                  <p role="status">
+                    {saved && !unsaved
+                      ? '마지막 프레임 확인 · ' + (locked ? '확정' : '채택 저장됨')
+                      : endReceipt
+                        ? '마지막 프레임을 확인했습니다.'
+                        : '채택하려면 영상의 마지막 프레임을 확인하세요.'}
+                  </p>
+                  {!locked && !endReceipt && (unsaved || !saved) && (
+                    <button disabled={!!busy} onClick={() => controller.current?.seek(meta.right - 1)}>
+                      <b>마지막 프레임 보기</b>
+                      <span>{meta.right - 1}번</span>
+                    </button>
+                  )}
+                </div>
+              </Group>
+            )}
             {meta && hasTail && (
               <Group
                 title="미대조 구간"
@@ -472,6 +493,9 @@ function Inspection({ subject, changed, controller, inspected }: {
                 </div>
                 {(status === 'needs_edit' || status === 'rejected') && !scores.notes.length && (
                   <p className="p-warn">문제 시각에 메모를 추가하세요.</p>
+                )}
+                {standalone && !endReceipt && (unsaved || !saved) && status !== 'needs_edit' && status !== 'rejected' && (
+                  <p className="p-warn">단독 검수에서 마지막 프레임을 확인하세요.</p>
                 )}
                 {hasTail && status === 'passed' && !tail && (unsaved || !saved) && (
                   <p className="p-warn">미대조 구간에서 제외 또는 포함을 선택하세요.</p>

@@ -224,7 +224,7 @@ function sourceRange(db, { project, work }, id) {
     return { start: data.start, end: data.end, proof: camera.proof, name }
   }
   const take = db.prepare(
-    'SELECT t.*, v.target_model, d.v proof FROM takes t JOIN scenes s ON s.id=t.scene_id ' +
+    'SELECT t.*, v.target_model, v.raw_text, v.preflight_report_json, d.v proof FROM takes t JOIN scenes s ON s.id=t.scene_id ' +
     'JOIN blocks b ON b.id=s.block_id JOIN prompt_versions v ON v.id=t.prompt_version_id AND v.scene_id=s.id ' +
     "JOIN docs d ON d.project_id=b.project_id AND d.k='proof/'||t.id WHERE b.project_id=? AND t.id=?"
   ).get(project, id)
@@ -247,19 +247,39 @@ function sourceRange(db, { project, work }, id) {
     verdict.file.endsWith('.json'), '테이크 검수 근거 불일치')
   const body = JSON.parse(utf8.decode(verifiedBytes(work, verdict.file, review.artifact_sha256)))
   const proof = JSON.parse(utf8.decode(verifiedBytes(work, meta.folder + '/frames.json', meta.proof)))
+  const { range } = scores
+  const standalone = range?.choice === 'standalone'
   const common = Math.min(meta.left, meta.right)
   assert(body.take === id && body.digest === hash && body.version === version && same(body.frames, meta) &&
     body.review.proof === meta.proof && body.review.status === 'passed' && same(body.range, scores.range) &&
     proof.id === id && proof.source === hash && proof.version === version && proof.fps === fps &&
-    integer(meta.left, 1, 14400) && integer(meta.right, 1, 14400) && common === meta.count &&
+    integer(meta.right, 1, 14400) && [proof.a, proof.b, proof.s].every(Array.isArray) &&
     proof.a.length === meta.left && proof.b.length === meta.right && proof.s.length === meta.right,
-    '검수 파일 또는 공통 구간 불일치')
-  const { range } = scores
-  const end = range?.choice === 'include' ? meta.right : common
+    '검수 파일 또는 프레임 수 불일치')
+  if (standalone) {
+    assert(meta.left === 0 && meta.preview === null && proof.preview === null && meta.count === meta.right &&
+      typeof range.id === 'string' && range.id.length > 0 &&
+      same(scores, { ...body.review.scores, proof: meta.proof, at: body.at, range }), '단독 검수 판정 불일치')
+    // Only a publication that never had a preview can authorize standalone review.
+    const report = JSON.parse(take.preflight_report_json)
+    const issued = db.prepare(
+      "SELECT artifact_sha256 FROM audit_events WHERE project_id=? AND target_id=? AND event_type='prompt_versioned' " +
+      'ORDER BY id DESC LIMIT 1'
+    ).get(project, version)
+    assert(issued && report.preview == null && /^02_프롬프트\/[^/]+\.json$/.test(report.file.normalize()),
+      '프리비즈 없는 발행 기록 필요')
+    const original = JSON.parse(utf8.decode(verifiedBytes(work, report.file, issued.artifact_sha256)))
+    assert(original.id === version && original.scene === take.scene_id && original.draft?.id === take.scene_id &&
+      original.raw === take.raw_text && same(original.receipt, report), '단독 검수 발행 원문 불일치')
+  } else {
+    assert(integer(meta.left, 1, 14400) && common === meta.count &&
+      (!range || (common === meta.right ? range.choice === 'common' : ['include', 'exclude'].includes(range.choice))),
+      '비교 검수 공통 구간 불일치')
+  }
+  const end = standalone || range?.choice === 'include' ? meta.right : common
   if (range) {
     assert(range.version === version && range.hash === hash && range.proof === meta.proof &&
-      range.common === common && range.right === meta.right && range.end === end &&
-      (common === meta.right ? range.choice === 'common' : ['include', 'exclude'].includes(range.choice)),
+      range.common === common && range.right === meta.right && range.end === end,
       '사용 가능 범위 불일치')
     if (end > common) {
       assert(range.last?.frame === end - 1 && range.last.hash === proof.b[end - 1], '끝 프레임 승인 불일치')

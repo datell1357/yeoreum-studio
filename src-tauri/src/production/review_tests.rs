@@ -47,8 +47,12 @@ impl Fixture {
         let dir = root.join(&folder);
         fs::create_dir(&dir).unwrap();
         fs::write(root.join(&source), SOURCE).unwrap();
-        fs::write(root.join(&preview), PREVIEW).unwrap();
-        let report = json!({"file":prompt,"preview":{"file":preview,"frames":left,"scene":"s","fps":24,"digest":ws::sha(PREVIEW)}});
+        let mut report = json!({"file":prompt});
+        if left > 0 {
+            fs::write(root.join(&preview), PREVIEW).unwrap();
+            report["preview"] = json!({"file":preview,"frames":left,"scene":"s","fps":24,"digest":ws::sha(PREVIEW)});
+        }
+        let preview_digest = &report["preview"]["digest"];
         let snapshot =
             json!({"id":"v","scene":"s","draft":{"id":"s","refs":[]},"receipt":report}).to_string();
         fs::write(root.join(prompt), &snapshot).unwrap();
@@ -85,12 +89,12 @@ impl Fixture {
                 .collect::<Vec<_>>()
         };
         let hashes =
-            json!({"id":"t","version":"v","source":ws::sha(SOURCE),"preview":ws::sha(PREVIEW),
+            json!({"id":"t","version":"v","source":ws::sha(SOURCE),"preview":preview_digest,
             "a":track("a",left),"b":track("b",right),"s":track("s",right),"fps":24,"scan":{}})
             .to_string();
         fs::write(dir.join("frames.json"), &hashes).unwrap();
-        let meta = json!({"folder":folder,"id":"t","version":"v","hash":ws::sha(SOURCE),"preview":ws::sha(PREVIEW),
-            "left":left,"right":right,"count":left.min(right),"fps":24,"scan":{},"blocking":null,"proof":ws::sha(hashes.as_bytes())});
+        let meta = json!({"folder":folder,"id":"t","version":"v","hash":ws::sha(SOURCE),"preview":preview_digest,
+            "left":left,"right":right,"count":if left==0 {right} else {left.min(right)},"fps":24,"scan":{},"blocking":null,"proof":ws::sha(hashes.as_bytes())});
         storage::cas(&db, &project, "proof/t", &meta, 0).unwrap();
         Self {
             db,
@@ -176,6 +180,104 @@ impl Fixture {
         .unwrap();
         self.db.execute("UPDATE takes SET qa_status='passed',qa_scores_json=?,is_locked=1,locked_sha256=file_sha256,locked_at=2 WHERE id='t'",[scores.to_string()]).unwrap();
     }
+}
+
+#[test]
+fn standalone_review_requires_the_last_frame_and_survives_reopening() {
+    let mut f = Fixture::new(0, 97);
+    assert!(f.images(&[95, 96], false).unwrap()[1]["endReceipt"].is_null());
+    assert!(f.images(&[96], true).unwrap()[0]["endReceipt"].is_null());
+    assert!(f.record(Value::Null).is_err());
+    assert!(f.record(json!({"choice":"exclude"})).is_err());
+    assert!(f
+        .record(json!({"choice":"standalone","frame":96,"receipt":"invalid"}))
+        .is_err());
+    let receipt = f.images(&[96], false).unwrap()[0]["endReceipt"].take();
+    assert!(receipt.is_string());
+    assert!(f
+        .record(json!({"choice":"include","frame":96,"receipt":receipt}))
+        .is_err());
+    assert!(f
+        .record(json!({"choice":"standalone","frame":95,"receipt":receipt}))
+        .is_err());
+    let decision = json!({"choice":"standalone","frame":96,"receipt":receipt});
+    f.record(decision.clone()).unwrap();
+    assert!(f.record(decision).is_err());
+    let range = f.range();
+    assert_eq!(range["choice"], "standalone");
+    assert_eq!(range["common"], 0);
+    assert_eq!(range["last"], json!({"frame":96,"hash":ws::sha(b"b96")}));
+    assert_eq!(range["end"], 97);
+    assert!(f.end().is_err());
+    assert!(f.change(true, Value::Null).is_err());
+    assert!(f.change(true, json!("stale")).is_err());
+    f.change(true, range["id"].clone()).unwrap();
+    f.db = storage::open(&f.tmp.path().join("review.sqlite")).unwrap();
+    assert_eq!(f.end().unwrap(), 97);
+    assert!(review::cut_frame(&f.db, &f.w, &f.project, "t", 96, false).is_ok());
+    assert!(review::cut_frame(&f.db, &f.w, &f.project, "t", 97, false).is_err());
+    fs::write(f.dir.join("b00096.png"), b"changed").unwrap();
+    assert!(f.end().is_err());
+}
+
+#[test]
+fn standalone_cannot_replace_a_lost_comparison_or_inherit_a_legacy_lock() {
+    let mut paired = Fixture::new(2, 3);
+    let receipt = paired.images(&[2], false).unwrap()[0]["endReceipt"].take();
+    assert!(paired
+        .record(json!({"choice":"standalone","frame":2,"receipt":receipt}))
+        .is_err());
+    let t = paired.take();
+    let preview = paired
+        .w
+        .locate(&paired.db, Some(&paired.project))
+        .unwrap()
+        .join(t.report["preview"]["file"].as_str().unwrap());
+    fs::rename(&preview, preview.with_extension("missing")).unwrap();
+    assert!(paired.record(json!({"choice":"exclude"})).is_err());
+    fs::write(preview, b"changed").unwrap();
+    assert!(paired.record(json!({"choice":"exclude"})).is_err());
+    let legacy = Fixture::new(0, 3);
+    legacy.legacy_lock();
+    assert!(legacy.end().is_err());
+}
+
+#[test]
+fn one_frame_standalone_rechecks_source_and_verdict_at_lock() {
+    let mut f = Fixture::new(0, 1);
+    let receipt = f.images(&[0], false).unwrap()[0]["endReceipt"].take();
+    f.record(json!({"choice":"standalone","frame":0,"receipt":receipt}))
+        .unwrap();
+    let id = f.range()["id"].clone();
+    fs::write(f.take().path, b"changed").unwrap();
+    assert!(f.change(true, id.clone()).is_err());
+    fs::write(f.take().path, SOURCE).unwrap();
+    let file = fs::read_dir(&f.dir)
+        .unwrap()
+        .flatten()
+        .find(|e| {
+            e.file_name().to_string_lossy().ends_with(".json") && e.file_name() != "frames.json"
+        })
+        .unwrap()
+        .path();
+    fs::write(file, b"{}").unwrap();
+    assert!(f.change(true, id).is_err());
+}
+
+#[test]
+fn image_review_has_no_video_receipt_or_range() {
+    let mut f = Fixture::new(0, 1);
+    fs::write(f.w.profile.assets_root.join("sheet.png"), SOURCE).unwrap();
+    f.db.execute(
+        "UPDATE takes SET media_kind='image', file_rel_path='sheet.png' WHERE id='t'",
+        [],
+    )
+    .unwrap();
+    assert!(f.images(&[0], false).unwrap()[0]["endReceipt"].is_null());
+    f.record(Value::Null).unwrap();
+    assert!(f.range().is_null());
+    f.change(true, Value::Null).unwrap();
+    review::validate_record(&f.db, &f.w, &f.project, &f.take()).unwrap();
 }
 
 #[test]

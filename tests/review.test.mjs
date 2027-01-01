@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import { readFileSync, readdirSync } from 'node:fs'
 import assert from 'node:assert/strict'
+import { savedRange, readLimit, tailRequest } from '../src/production/ReviewRange.ts'
 import { advance, samples, branchDraft, sourceVersion, startScores } from '../src/production/frames.ts'
 import { rawOf, startProduction, current, isWeb, stageKey } from '../src/production/production.ts'
 
@@ -124,4 +125,37 @@ test('공용 확장은 5개 HTTPS 출처와 루프백, 최소 권한으로 구�
   assert.match(worker, /byExtensionId\s*!==\s*chrome\.runtime\.id/)
   assert.match(worker, /documentIds/)
   assert.doesNotMatch(read('popup.html'), /https?:\/\/|on(?:load|click)=/)
+})
+
+test('단독 검수는 마지막 한 장을 직접 확인하고 원본과 같은 판정만 잠근다', () => {
+  const meta = { id: 'first', proof: 'proof', hash: 'source', left: 0, count: 97, right: 97 }
+  const last = { frame: 96, hash: 'a'.repeat(64) }
+  const range = { id: 'decision', version: 'v1', proof: meta.proof, hash: meta.hash, common: 0,
+    choice: 'standalone', right: 97, end: 97, last }
+  const take = { id: 'first', kind: 'video', status: 'passed', hash: meta.hash }
+  const saved = (overrides = {}, proof = meta) =>
+    savedRange({ ...take, scores: { proof: meta.proof, range: { ...range, ...overrides } } }, 'v1', proof)
+  for (let i = 0; i < 96; i++) assert.equal(readLimit(meta, i), 96)
+  assert.equal(readLimit(meta, 96), 97)
+  assert.equal(readLimit({ ...meta, right: 1, count: 1 }, 0), 1)
+  assert.equal(tailRequest(meta, null, null), null)
+  assert.equal(tailRequest(meta, 'include', 'seen'), null)
+  assert.deepEqual(tailRequest(meta, null, 'seen'), { choice: 'standalone', frame: 96, receipt: 'seen' })
+  assert.deepEqual(saved(), range)
+  for (const change of [{ choice: 'common' }, { choice: 'include' }, { version: 'v2' }, { last: null },
+    { common: 97 }, { end: 98 }, { hash: 'changed' }, { last: { ...last, frame: 95 } }])
+    assert.equal(saved(change), null)
+  assert.equal(saved({}, { ...meta, needsReview: true }), null)
+  assert.equal(saved({}, { ...meta, left: 97 }), null)
+})
+
+test('동기 검수는 공통 끝과 미대조 끝을 구분하고 단독 검수로 바뀌지 않는다', () => {
+  const paired = { left: 60, count: 60, right: 72 }
+  assert.equal(readLimit(paired, 59), 60)
+  assert.equal(readLimit(paired, 60), 71)
+  assert.equal(readLimit(paired, 71), 72)
+  assert.equal(tailRequest(paired, null, 'seen'), null)
+  assert.deepEqual(tailRequest(paired, 'exclude', null), { choice: 'exclude' })
+  assert.deepEqual(tailRequest(paired, 'include', 'seen'), { choice: 'include', frame: 71, receipt: 'seen' })
+  assert.equal(tailRequest({ ...paired, right: 60 }, null, 'seen'), null)
 })

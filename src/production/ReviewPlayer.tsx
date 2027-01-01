@@ -453,7 +453,7 @@ export function ReviewPlayer({
     } else if (
       pair?.endReceipt &&
       !pair.left &&
-      inTail &&
+      (inTail || meta.left === 0) &&
       pair.index === meta.right - 1 &&
       pair.right.isConnected &&
       pair.right.complete &&
@@ -461,7 +461,7 @@ export function ReviewPlayer({
     ) {
       onEndFrame(pair.endReceipt)
     }
-  }, [pair, inTail, meta.right, error, onEndFrame])
+  }, [pair, inTail, meta.left, meta.right, error, onEndFrame])
   useImperativeHandle(control, () => ({ position: () => frame, pause, seek }))
   const { take, version } = subject
   const block = meta.blocking,
@@ -491,17 +491,17 @@ export function ReviewPlayer({
   if (!pair)
     return (
       <div className="empty">
-        <Busy>같은 시각의 화면을 맞추는 중</Busy>
+        <Busy>{meta.left ? '같은 시각의 화면을 맞추는 중' : '원본을 불러오는 중'}</Busy>
       </div>
     )
   return (
-    <div className="proof-player" data-playing={playing} data-common={meta.count} data-right={meta.right}>
+    <div className="proof-player" data-playing={playing} data-common={meta.left ? meta.count : 0} data-right={meta.right}>
       <div className="proof-tools">
         <strong>
-          {inTail ? '결과만 보기' : meta.left ? '동기 비교' : video ? '영상 검수' : '시트 검수'}
+          {inTail ? '결과만 보기' : meta.left ? '동기 비교' : video ? '단독 검수' : '시트 검수'}
         </strong>
         <span className="p-sub">
-          {meta.left ? '24fps · ' : ''}
+          {video ? '24fps · ' : ''}
           {inTail
             ? '미대조 ' + meta.count + '~' + (meta.right - 1) + '번'
             : (diff ? '공통 ' : '') + meta.count + '프레임'}

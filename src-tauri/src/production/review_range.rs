@@ -1,7 +1,7 @@
 //! Frame numbers are on the original 24 fps grid. All ends are exclusive.
 use super::*;
 
-const NO_END: &str = "결과의 마지막 프레임을 다시 확인하고 포함 여부를 선택하세요.";
+const NO_END: &str = "결과의 마지막 프레임을 다시 확인하세요.";
 pub(super) const NO_CHOICE: &str =
     "05 검수에서 끝부분 제외 또는 확인 후 포함을 선택하고 판정을 저장하세요.";
 
@@ -10,6 +10,7 @@ pub(super) const NO_CHOICE: &str =
 pub enum Tail {
     Exclude {},
     Include { frame: u32, receipt: String },
+    Standalone { frame: u32, receipt: String },
 }
 
 #[derive(Clone, Copy)]
@@ -22,14 +23,16 @@ impl Bounds {
     pub fn checked(meta: &Value, hashes: &Value) -> Res<Self> {
         let left = items(&hashes["a"])?.len();
         let right = items(&hashes["b"])?.len();
-        let common = if left == 0 { right } else { left.min(right) };
+        // A result without a comparison still plays in full on the original grid.
+        let common = left.min(right);
+        let count = if left == 0 { right } else { common };
         if !(1..=14_400).contains(&right)
             || left > 14_400
             || items(&hashes["s"])?.len() != right
             || (left == 0) != meta["preview"].is_null()
             || meta["fps"] != 24
             || hashes["fps"] != 24
-            || meta["count"] != common
+            || meta["count"] != count
             || meta["left"] != left
             || meta["right"] != right
         {
@@ -48,7 +51,12 @@ impl Bounds {
     // Never accept an end from the caller. Bind the decision and the actual last
     // decoded frame to the same proof in the verdict file, scores and lock.
     fn range(self, meta: &Value, hashes: &Value, id: &str, include: bool) -> Res<Value> {
-        let choice = if self.common == self.right {
+        let choice = if self.common == 0 {
+            if !include {
+                return Err(INVALID_PROOF.into());
+            }
+            "standalone"
+        } else if self.common == self.right {
             "common"
         } else if include {
             "include"
@@ -79,14 +87,16 @@ impl Bounds {
         hashes: &Value,
         tail: Option<&Tail>,
     ) -> Res<Value> {
-        let include = match (self.right > self.common, tail) {
-            (false, None) | (true, Some(Tail::Exclude {})) => false,
-            (true, Some(Tail::Include { frame, receipt })) => {
+        let include = match (self.common == 0, self.common < self.right, tail) {
+            (true, _, Some(Tail::Standalone { frame, receipt }))
+            | (false, true, Some(Tail::Include { frame, receipt })) => {
                 if *frame != self.right - 1 || !consume(db, project, meta, receipt)? {
                     return Err(NO_END.into());
                 }
                 true
             }
+            (true, _, _) => return Err(NO_END.into()),
+            (false, false, None) | (false, true, Some(Tail::Exclude {})) => false,
             _ => return Err(NO_CHOICE.into()),
         };
         self.range(meta, hashes, &uid(), include)
@@ -95,10 +105,13 @@ impl Bounds {
     pub fn approved_end(self, meta: &Value, hashes: &Value, range: Option<&Value>) -> Res<u32> {
         // 0.3/0.4 saved proofs and locks had no independent tail decision.
         let Some(value) = range else {
+            if self.common == 0 {
+                return Err(NO_REVIEW.into());
+            }
             return Ok(self.common);
         };
         let id = string(&value["id"])?;
-        let included = value["choice"] == "include";
+        let included = value["choice"] == "include" || value["choice"] == "standalone";
         if id.is_empty() || *value != self.range(meta, hashes, id, included)? {
             return Err(INVALID_PROOF.into());
         }
